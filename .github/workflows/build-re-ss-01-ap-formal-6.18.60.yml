@@ -313,25 +313,30 @@ jobs:
           grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
           if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|ttyd|collectd))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           dbroot="$RUNNER_TEMP/re-ss-01-apk-root"
-          unsquashfs -no-xattrs -d "$dbroot" "$rootfs" etc/apk/keys lib/apk/db
-          test -d "$dbroot/etc/apk/keys"
+          # APK 3.0.5 opens etc/apk/world before lib/apk/db/installed.
+          unsquashfs -no-xattrs -d "$dbroot" "$rootfs" etc/apk lib/apk/db
+          for state in etc/apk/world lib/apk/db/installed; do
+            test -s "$dbroot/$state" || { echo "::error::Missing image APK state: $state"; exit 1; }
+          done
           test -n "$(find "$dbroot/etc/apk/keys" -maxdepth 1 -type f -print -quit)"
           find "$dbroot/etc/apk/keys" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > "$fw/APK-PUBLIC-KEYS.txt"
-          "$apk" --root "$dbroot" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --installed > "$fw/IMAGE-PACKAGES.txt"
+          # Same canonical package/version output used by ImmortalWrt Image/Manifest.
+          "$apk" --root "$dbroot" --arch aarch64_cortex-a53 --no-cache --no-network --repositories-file /dev/null list --quiet --manifest | LC_ALL=C sort > "$fw/IMAGE-PACKAGES.txt"
           python3 - "$fw/IMAGE-PACKAGES.txt" "$RUNNER_TEMP/ap-builtin.txt" "$RUNNER_TEMP/ap-separate.txt" <<'CHECK_PACKAGES'
-          import re, sys
+          import sys
           from pathlib import Path
-          manifest = Path(sys.argv[1]).read_text().splitlines()
+          rows = [line.split() for line in Path(sys.argv[1]).read_text().splitlines()]
+          assert rows and all(len(row) == 2 for row in rows), "Invalid APK manifest"
+          packages = dict(rows)
+          assert len(packages) == len(rows), "Duplicate APK manifest entries"
           builtin = set(Path(sys.argv[2]).read_text().split())
           addons = set(Path(sys.argv[3]).read_text().split())
           required = {"kernel", "ipq-wifi-jdcloud_re-ss-01", "kmod-ath11k", "kmod-ath11k-ahb"}
-          # Prefer an anchored manifest prefix plus a numeric version, not a substring.
-          present = lambda package: any(re.match(r"^" + re.escape(package) + r"-\d[^ ]* ", line) for line in manifest)
-          missing = sorted(p for p in (builtin | required) if not present(p))
-          extra = sorted(p for p in addons if present(p))
+          missing = sorted((builtin | required) - packages.keys())
+          extra = sorted(addons & packages.keys())
           assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
           CHECK_PACKAGES
-          abi="$(sed -nE 's/^kernel-(6\.18\.60[^ ]*) .*/\1/p' "$fw/IMAGE-PACKAGES.txt")"
+          abi="$(awk '$1 == "kernel" { print $2 }' "$fw/IMAGE-PACKAGES.txt")"
           test -n "$abi"
           if ! [[ "$abi" =~ ^6\.18\.60~[[:xdigit:]]+-r[0-9]+$ ]]; then
             echo "::error::Unrecognized kernel package ABI: $abi"
