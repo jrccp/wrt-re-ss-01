@@ -18,6 +18,8 @@ jobs:
       WOOD_REF: c84643339400e4a157e42829afee5919cc69be7f
       ADD_CONFIG_FRAGMENTS: ap_wood,honk
       REMOVE_CONFIG_FRAGMENTS: proxy,docker_deps
+      KZ_DAEDE_REF: 620cea519ac046be0655bc1d9fb7c46fa9711e64
+      UPSTREAM_APK_REPO: https://downloads.immortalwrt.org/snapshots
       GIT_TERMINAL_PROMPT: '0'
       PREFLIGHT_ONLY: '1'
     steps:
@@ -43,6 +45,12 @@ jobs:
           ref: c84643339400e4a157e42829afee5919cc69be7f
           persist-credentials: false
           path: upstream
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: kenzok8/openwrt-daede
+          ref: 620cea519ac046be0655bc1d9fb7c46fa9711e64
+          persist-credentials: false
+          path: kz-daede-source
       - name: Prepare Ubuntu runner
         working-directory: upstream
         run: |
@@ -101,13 +109,32 @@ jobs:
           chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
           sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
           printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
-          echo 'Installing explicit DAE feed packages before defconfig'
-          ./scripts/feeds install -p packages dae daed
-          test -f package/feeds/packages/dae/Makefile
-          test -f package/feeds/packages/daed/Makefile
+          echo 'Importing pinned KZ DAE/daed recipes and unified LuCI app'
+          kz="$GITHUB_WORKSPACE/kz-daede-source"
+          test "$(git -C "$kz" rev-parse HEAD)" = "$KZ_DAEDE_REF"
+          install -d package/kz-daede
+          for p in dae daed luci-app-daede; do
+            test -f "$kz/$p/Makefile"
+            test ! -e "package/feeds/packages/$p/Makefile"
+            cp -a "$kz/$p" package/kz-daede/
+          done
+          if grep -R -n -- '--allow-untrusted' package/kz-daede/luci-app-daede/root; then
+            echo '::error::Do not include an unsigned repository fallback'
+            exit 1
+          fi
+          source_list=files/etc/apk/repositories.d/distfeeds.list
+          install -d "$(dirname "$source_list")"
+          printf '# Official ImmortalWrt userland only; kernel modules must match this firmware build.\n' > "$source_list"
+          domain="$UPSTREAM_APK_REPO/packages/aarch64_cortex-a53"
+          for feed in base luci packages routing telephony; do
+            url="$domain/$feed/packages.adb"
+            curl --fail --silent --show-error --location --retry 2 --max-time 25 --output "$RUNNER_TEMP/apk-$feed.adb" "$url"
+            test -s "$RUNNER_TEMP/apk-$feed.adb"
+            printf '%s\n' "$url" >> "$source_list"
+          done
           for service in dae daed; do
-            init="feeds/packages/net/$service/files/$service.init"
-            config="feeds/packages/net/$service/files/$service.config"
+            init="package/kz-daede/$service/files/$service.init"
+            config="package/kz-daede/$service/files/$service.config"
             echo "Verifying $service init and config files"
             test -f "$init"
             test -f "$config"
@@ -122,13 +149,16 @@ jobs:
               grep -F '127.0.0.1:2023' "$init" "$config"
             fi
           done
-          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS PACKAGE_dae PACKAGE_daed PACKAGE_dae-geoip PACKAGE_dae-geosite PACKAGE_daed-geoip PACKAGE_daed-geosite'
-          for key in $enabled KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH; do
+          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS DAE_USE_KERNEL_BTF DAED_USE_KERNEL_BTF VERSIONOPT PACKAGE_dae PACKAGE_daed PACKAGE_luci-app-daede PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite PACKAGE_openwrt-keyring'
+          for key in $enabled KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH VERSION_REPO; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
           done
           for key in $enabled; do printf 'CONFIG_%s=y\n' "$key" >> .config; done
           printf '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\n' >> .config
+          printf 'CONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
           PATH="/usr/bin:$PATH" make defconfig
+          grep -Fx "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\"" .config
+          grep -Fx 'CONFIG_USE_APK=y' .config
           for key in $enabled KERNEL_BPF_EVENTS KERNEL_DEBUG_INFO_BTF; do
             grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing DAE/BPF requirement CONFIG_$key"; exit 1; }
           done
@@ -168,7 +198,7 @@ jobs:
           tar -xOf "${img[0]}" "$root" > "$sq"
           unsquashfs -cat "$sq" lib/apk/db/installed > "$out/IMAGE-PACKAGES.db"
           grep -Fx 'P:luci-app-usbip-control' "$out/IMAGE-PACKAGES.db"
-          for p in dae daed dae-geoip dae-geosite daed-geoip daed-geosite honk vmlinux-btf lucky luci-app-lucky; do
+          for p in dae daed luci-app-daede v2ray-geoip v2ray-geosite openwrt-keyring honk vmlinux-btf lucky luci-app-lucky; do
             grep -Fx "P:$p" "$out/IMAGE-PACKAGES.db"
           done
           for service in dae daed; do
@@ -177,6 +207,9 @@ jobs:
             unsquashfs -cat "$sq" "etc/config/$service" | grep -F "option enabled '0'"
           done
           unsquashfs -cat "$sq" etc/config/daed | grep -F "127.0.0.1:2023"
+          unsquashfs -cat "$sq" etc/apk/repositories.d/distfeeds.list > "$out/APK-SOURCES.txt"
+          cmp files/etc/apk/repositories.d/distfeeds.list "$out/APK-SOURCES.txt"
+          unsquashfs -cat "$sq" etc/apk/keys/immortalwrt-snapshots.pem | grep -F -- 'BEGIN PUBLIC KEY'
           kelf=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.67/vmlinux)
           test "${#kelf[@]}" -eq 1
           readelf -SW "${kelf[0]}" > "$RUNNER_TEMP/kernel-sections.txt"
@@ -193,7 +226,7 @@ jobs:
           ! grep -F '90-usbip-autobind' "$RUNNER_TEMP/rootfs-list.txt"
           printf 'RE-SS-01 only; kernel 6.18.67; FIT %s bytes. Not hardware-tested. Do not flash without verified recovery.\n' "$n" > "$out/BUILD-INFO.txt"
           cp "${img[0]}" "$out/"
-          (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db KERNEL-BTF.txt tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db KERNEL-BTF.txt APK-SOURCES.txt tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: env.PREFLIGHT_ONLY != '1'
         with:
