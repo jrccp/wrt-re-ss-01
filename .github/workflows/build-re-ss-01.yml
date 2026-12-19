@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Wrapper for public GPL build scripts. Reference: https://github.com/wood543/wrt_release/actions/runs/47315361511
+name: RE-SS-01 candidate build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-re-ss-01.yml']
+permissions:
+  contents: read
+concurrency:
+  group: re-ss-01-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      MODEL: jdcloud_ipq60xx_immwrt
+      WOOD_REF: c84643339400e4a157e42829afee5919cc69be7f
+      IMM_REF: b947ebeb6e501bc6fce2a0e05407bc836b573bcf
+      ADD_CONFIG_FRAGMENTS: ap_wood,honk
+      REMOVE_CONFIG_FRAGMENTS: proxy,docker_deps
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Fetch public build scripts at the recorded revision
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: wood543/wrt_release
+          ref: c84643339400e4a157e42829afee5919cc69be7f
+          persist-credentials: false
+          path: upstream
+      - name: Prepare Ubuntu runner
+        working-directory: upstream
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          docker system prune -af || true
+          sudo bash wrt_core/ci/setup_ci_environment.sh
+          if ! command -v unsquashfs >/dev/null; then sudo apt-get install -y squashfs-tools; fi
+          df -h .
+      - name: Build RE-SS-01 with its recorded ImmortalWrt base
+        working-directory: upstream
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$WOOD_REF"
+          branding=wrt_core/modules/luci_fixes.sh
+          test "$(grep -c 'build by ZqinKing' "$branding")" = 1
+          sed -i 's/build by ZqinKing/build by jrccp/' "$branding"
+          grep -F 'build by jrccp' "$branding"
+          export BUILD_DATE="$(date -u +'%Y%m%d-%H%M%S')"
+          cfg="wrt_core/compilecfg/$MODEL.ini"
+          test "$(grep -c '^COMMIT_HASH=' "$cfg" || true)" = 0
+          printf '\nCOMMIT_HASH=%s\n' "$IMM_REF" >> "$cfg"
+          bash wrt_core/ci/pre_clone_action.sh "$MODEL"
+          git -C action_build fetch --no-tags --depth=1 origin "$IMM_REF"
+          git -C action_build cat-file -e "$IMM_REF^{commit}"
+          ./build.sh "$MODEL" 2>&1 | tee "$GITHUB_WORKSPACE/build-re-ss-01.log"
+      - name: Check sysupgrade board, kernel size, and embedded LuCI branding
+        working-directory: upstream
+        shell: bash
+        run: |
+          shopt -s nullglob
+          images=(firmware/*jdcloud_re-ss-01*sysupgrade.bin)
+          test "${#images[@]}" = 1
+          image="${images[0]}"
+          test -s "$image"
+          out="$GITHUB_WORKSPACE/candidate"
+          mkdir -p "$out"
+          tar -tf "$image" > "$out/tar-contents.txt"
+          root_member="$(grep -Ex '([.]/)?sysupgrade-jdcloud[_,]re-ss-01/root' "$out/tar-contents.txt")"
+          image_dir="${root_member%/root}"
+          grep -Fx "$image_dir/CONTROL" "$out/tar-contents.txt"
+          grep -Fx "$image_dir/kernel" "$out/tar-contents.txt"
+          kernel_bytes="$(tar -xOf "$image" "$image_dir/kernel" | wc -c)"
+          test "$kernel_bytes" -gt 0 && test "$kernel_bytes" -le 6291456
+          rootfs="$RUNNER_TEMP/re-ss-01-root.sqfs"
+          tar -xOf "$image" "$root_member" > "$rootfs"
+          unsquashfs -cat "$rootfs" www/luci-static/resources/view/status/include/10_system.js > "$RUNNER_TEMP/image-status.js"
+          grep -Fq 'build by jrccp' "$RUNNER_TEMP/image-status.js"
+          if grep -Fq 'build by ZqinKing' "$RUNNER_TEMP/image-status.js"; then exit 1; fi
+          for db in lib/apk/db/installed usr/lib/apk/db/installed usr/lib/opkg/status; do
+            if unsquashfs -cat "$rootfs" "$db" > "$out/IMAGE-PACKAGES.db" 2>/dev/null && test -s "$out/IMAGE-PACKAGES.db"; then break; fi
+          done
+          test -s "$out/IMAGE-PACKAGES.db"
+          cp "$image" "$out/"
+          {
+            printf 'RE-SS-01 only. Reference candidate, not hardware-tested. Do not flash without validating recovery and compatibility.\n'
+            printf 'Build scripts: %s\nImmortalWrt base: %s\nIntegrated tree: %s\n' "$WOOD_REF" "$IMM_REF" "$(git -C action_build rev-parse HEAD)"
+            printf 'FIT kernel: %s bytes. LuCI overview: build by jrccp.\n' "$kernel_bytes"
+            printf 'Package inventory extracted from %s.\n' "$db"
+            for f in action_build/feeds/*; do
+              if [ -d "$f/.git" ]; then printf 'Feed %s: %s\n' "$(basename "$f")" "$(git -C "$f" rev-parse HEAD)"; fi
+            done
+          } > "$out/BUILD-INFO.txt"
+          (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Upload verified candidate files to Actions only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-reference-candidate-not-hardware-tested
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-build-log
+          path: build-re-ss-01.log
+          if-no-files-found: ignore
+          retention-days: 7
