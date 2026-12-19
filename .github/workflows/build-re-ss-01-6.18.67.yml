@@ -19,6 +19,7 @@ jobs:
       ADD_CONFIG_FRAGMENTS: ap_wood,honk
       REMOVE_CONFIG_FRAGMENTS: proxy,docker_deps
       GIT_TERMINAL_PROMPT: '0'
+      PREFLIGHT_ONLY: '1'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -55,6 +56,8 @@ jobs:
         working-directory: upstream
         shell: bash
         run: |
+          set -E
+          trap 'rc=$?; echo "::error::Preflight line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
           test "$(git rev-parse HEAD)" = "$WOOD_REF"
           branding=wrt_core/modules/luci_fixes.sh
           test "$(grep -c 'build by ZqinKing' "$branding")" = 1
@@ -98,12 +101,21 @@ jobs:
           chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
           sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
           printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
+          echo 'Installing explicit DAE feed packages before defconfig'
+          ./scripts/feeds install -p packages dae daed
+          test -f package/feeds/packages/dae/Makefile
+          test -f package/feeds/packages/daed/Makefile
           for service in dae daed; do
             init="feeds/packages/net/$service/files/$service.init"
             config="feeds/packages/net/$service/files/$service.config"
+            echo "Verifying $service init and config files"
             test -f "$init"
-            ! grep -Eq '^[[:space:]]*boot[[:space:]]*\(' "$init"
-            grep -Eq "option enabled '0'" "$config"
+            test -f "$config"
+            if grep -Eq '^[[:space:]]*boot[[:space:]]*\(' "$init"; then
+              echo "::error::$service already defines boot(); manual review required"
+              exit 1
+            fi
+            grep -Eq "^[[:space:]]*option[[:space:]]+enabled[[:space:]]+'?0'?[[:space:]]*$" "$config"
             printf '\nboot() { return 0; }\n' >> "$init"
             if [ "$service" = daed ]; then
               sed -i 's/0\.0\.0\.0:2023/127.0.0.1:2023/g' "$init" "$config"
@@ -129,6 +141,7 @@ jobs:
             grep -Fx "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Required package not selected: $p"; exit 1; }
           done
       - name: Build the RE-SS-01 candidate
+        if: env.PREFLIGHT_ONLY != '1'
         working-directory: upstream/action_build
         shell: bash
         run: |
@@ -136,6 +149,7 @@ jobs:
           make download -j"$(nproc)"
           make -j"$(nproc)" || make -j1 V=s
       - name: Verify image defaults, FIT and checksum
+        if: env.PREFLIGHT_ONLY != '1'
         working-directory: upstream/action_build
         shell: bash
         run: |
@@ -181,6 +195,7 @@ jobs:
           cp "${img[0]}" "$out/"
           (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db KERNEL-BTF.txt tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: env.PREFLIGHT_ONLY != '1'
         with:
           name: RE-SS-01-6.18.67-usbip-not-hardware-tested
           path: candidate/
