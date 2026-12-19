@@ -21,7 +21,7 @@ jobs:
       KZ_DAEDE_REF: 620cea519ac046be0655bc1d9fb7c46fa9711e64
       UPSTREAM_APK_REPO: https://downloads.immortalwrt.org/snapshots
       GIT_TERMINAL_PROMPT: '0'
-      PREFLIGHT_ONLY: '1'
+      PREFLIGHT_ONLY: '0'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
