@@ -1,0 +1,393 @@
+name: RE-SS-01 6.18.60 formal AP candidate (jrccp)
+on:
+  push:
+    branches: [usbip-control-preflight]
+    paths: ['.github/workflows/build-re-ss-01-ap-formal-6.18.60.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: re-ss-01-imm-6-18-60-ap
+  cancel-in-progress: false
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      MODEL: jdcloud_ipq60xx_immwrt
+      IMM_REF: b947ebeb6e501bc6fce2a0e05407bc836b573bcf
+      WOOD_REF: c84643339400e4a157e42829afee5919cc69be7f
+      ADD_CONFIG_FRAGMENTS: ap_wood,honk
+      REMOVE_CONFIG_FRAGMENTS: proxy,docker_deps
+      UPSTREAM_APK_REPO: https://downloads.immortalwrt.org/snapshots
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Verify MIT source and packet tests before building
+        shell: bash
+        run: |
+          if [ ! -f usbip-control-source-0.1-preflight.zip ]; then
+            base64 --decode usbip-control-source-0.1-preflight.zip.b64 > usbip-control-source-0.1-preflight.zip
+          fi
+          printf '%s  %s\n' 95f4f41961e464bc05aea379703e1d45f3986f9dc714bd354e6324519c121b51 usbip-control-source-0.1-preflight.zip | sha256sum -c
+          unzip -q usbip-control-source-0.1-preflight.zip 'packages/*' -d "$RUNNER_TEMP/usbip-package"
+          cd "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
+          python3 tests/check.py
+          node tests/check-view.js
+          command -v nft >/dev/null || (sudo apt-get update && sudo apt-get install -y nftables)
+          sudo bash tests/firewall-netns.sh
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: wood543/wrt_release
+          ref: c84643339400e4a157e42829afee5919cc69be7f
+          persist-credentials: false
+          path: upstream
+      - name: Prepare Ubuntu runner
+        working-directory: upstream
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          docker system prune -af || true
+          sudo bash wrt_core/ci/setup_ci_environment.sh
+          sudo apt-get install -y clang llvm squashfs-tools
+          /usr/bin/clang --target=bpfel -x c -c -o "$RUNNER_TEMP/clang-bpf-check.o" /dev/null
+          /usr/bin/llvm-strip --version >/dev/null
+      - name: Prepare ImmortalWrt and verify device and packages
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -E
+          trap 'rc=$?; echo "::error::Preflight line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
+          test "$(git rev-parse HEAD)" = "$WOOD_REF"
+          branding=wrt_core/modules/luci_fixes.sh
+          test "$(grep -c 'build by ZqinKing' "$branding")" = 1
+          sed -i 's/build by ZqinKing/build by jrccp/' "$branding"
+          cfg="wrt_core/compilecfg/$MODEL.ini"
+          test "$(grep -c '^COMMIT_HASH=' "$cfg" || true)" = 0
+          printf '\nCOMMIT_HASH=%s\n' "$IMM_REF" >> "$cfg"
+          bash wrt_core/ci/pre_clone_action.sh "$MODEL"
+          git -C action_build fetch --no-tags --depth=1 origin "$IMM_REF"
+          # This profile excludes PassWall; do not patch its unused source.
+          updater=wrt_core/update.sh
+          grep -Fx 'CONFIG_PACKAGE_luci-app-passwall=n' wrt_core/deconfig/fragments/ap_wood.config
+          case ",$REMOVE_CONFIG_FRAGMENTS," in *,proxy,*) ;; *) exit 1 ;; esac
+          test "$(grep -c '^    apply_passwall_fixes$' "$updater")" = 1
+          sed -i '/^    apply_passwall_fixes$/d' "$updater"
+          cat > "$RUNNER_TEMP/ap-feeds.conf" <<'FEEDS_PINNED'
+          src-git packages https://github.com/immortalwrt/packages.git^1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          src-git luci https://github.com/immortalwrt/luci.git^5ee584a3bab1e8766c1adc9e0aae260ee766584d
+          src-git routing https://github.com/VIKINGYFY/routing.git^47047b160635faa7592786dea52dc5f10a9c3498
+          src-git telephony https://github.com/VIKINGYFY/telephony.git^d4acbe7fd8daa13aac70a886a67bed4a4434fad8
+          src-git pon_drivers https://github.com/pbs05/openwrt-pon-drivers.git^47ad31349807099cf84c8ca9fb1a3f10120ef9ee
+          src-git pon_userspace https://github.com/pbs05/openwrt-pon-userspace.git^a903fcc80f4b89f9b9e59a02d3ba1fc5550819a5
+          src-git openwrt_bandix https://github.com/timsaya/openwrt-bandix.git^36b666a231a2bf0cf254c4c1c2da952a49912ad8
+          src-git luci_app_bandix https://github.com/timsaya/luci-app-bandix.git^108369b8da05f01296a3ed0210a2ab60809712e5
+          FEEDS_PINNED
+          export AP_FEEDS_LOCK="$RUNNER_TEMP/ap-feeds.conf"
+          python3 - <<'PIN_STAGE'
+          from pathlib import Path
+          path = Path('wrt_core/update.sh')
+          text = path.read_text()
+          marker = 'stage_upstream_feeds_update() {\n'
+          if text.count(marker) != 1:
+              raise SystemExit('Expected exact upstream feed stage')
+          text = text.replace(marker, marker + '    cp "$AP_FEEDS_LOCK" "$(get_feeds_path)"\n')
+          path.write_text(text)
+          PIN_STAGE
+          bash -n "$updater"
+          device_cfg="wrt_core/deconfig/$MODEL.config"
+          grep -Fx 'CONFIG_TARGET_MULTI_PROFILE=y' "$device_cfg"
+          grep -Fx 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' "$device_cfg"
+          sed -Ei '/^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y$/! s/^(CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' "$device_cfg"
+          ./build.sh "$MODEL" debug
+          cd action_build
+          test "$(git rev-parse HEAD)" = "$IMM_REF"
+          while read -r kind feed uri; do
+            test "$(git -C "feeds/$feed" rev-parse HEAD)" = "${uri##*^}"
+          done < "$AP_FEEDS_LOCK"
+          grep -Fx 'LINUX_VERSION-6.18 = .60' target/linux/generic/kernel-6.18
+          awk '$0=="define Device/jdcloud_re-ss-01"{p=1} p{print} p&&$0=="endef"{exit}' target/linux/qualcommax/image/ipq60xx.mk > "$RUNNER_TEMP/board.txt"
+          grep -F 'Device/EmmcImage' "$RUNNER_TEMP/board.txt"
+          grep -F 'config@cp03-c2' "$RUNNER_TEMP/board.txt"
+          grep -F '6144k' "$RUNNER_TEMP/board.txt"
+          usb_app=package/usbip-control
+          test ! -e "$usb_app"
+          cp -a "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control" "$usb_app"
+          cat > "$usb_app/Makefile" <<'USBIP_MK'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=luci-app-usbip-control
+          PKG_VERSION:=0.1.0
+          PKG_RELEASE:=1
+          PKG_LICENSE:=MIT
+          PKG_LICENSE_FILES:=LICENSE
+          PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/luci-app-usbip-control
+            SECTION:=luci
+            CATEGORY:=LuCI
+            SUBMENU:=3. Applications
+            TITLE:=USB/IP control center
+            DEPENDS:=+luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full
+            PKGARCH:=all
+          endef
+
+          define Build/Prepare
+          endef
+
+          define Build/Configure
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/luci-app-usbip-control/install
+          	$(INSTALL_DIR) $(1)/www
+          	$(CP) ./htdocs/. $(1)/www/
+          	$(CP) ./root/. $(1)/
+          	chmod 0755 $(1)/usr/libexec/rpcd/usbip-control
+          endef
+
+          $(eval $(call BuildPackage,luci-app-usbip-control))
+          USBIP_MK
+          test -s "$usb_app/root/usr/share/rpcd/acl.d/luci-app-usbip-control.json"
+          test -s "$usb_app/root/usr/share/luci/menu.d/luci-app-usbip-control.json"
+          rm -f tmp/info/.scan-packageinfo.stamp
+          grep -q '^START=80$' feeds/packages/net/usbip/files/usbipd.init
+          ! grep -q '^boot()' feeds/packages/net/usbip/files/usbipd.init
+          printf '\n# Start only after the LuCI firewall guard is live.\nboot() { return 0; }\n' >> feeds/packages/net/usbip/files/usbipd.init
+          grep -q 'config server' feeds/packages/net/usbip/files/usbipd.conf
+          printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > feeds/packages/net/usbip/files/usbipd.conf
+          install -d files/etc/uci-defaults
+          find package feeds files -name '90-usbip-autobind' -type f -print -delete
+          printf '#!/bin/sh\n/etc/init.d/usbipd disable\n' > files/etc/uci-defaults/99-usbip-control-no-boot
+          chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
+          sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
+          printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
+          source_list=files/etc/apk/repositories.d/distfeeds.list
+          install -d "$(dirname "$source_list")"
+          printf '# Official ImmortalWrt userland only; kernel modules must match this firmware build.\n' > "$source_list"
+          domain="$UPSTREAM_APK_REPO/packages/aarch64_cortex-a53"
+          for feed in base luci packages routing telephony; do
+            url="$domain/$feed/packages.adb"
+            curl --fail --silent --show-error --location --retry 2 --max-time 25 --output "$RUNNER_TEMP/apk-$feed.adb" "$url"
+            test -s "$RUNNER_TEMP/apk-$feed.adb"
+            printf '%s\n' "$url" >> "$source_list"
+          done
+          grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
+          sed -i -E '/^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=/s/[[:space:]]+luci-app-cupsd([[:space:]"])/\1/' .config
+          ! grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
+          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring'
+          separate='luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite'
+          for p in $builtin $separate printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn; do sed -i "/^CONFIG_PACKAGE_${p}=/d; /^# CONFIG_PACKAGE_${p} is not set$/d" .config; done
+          for p in $builtin; do printf 'CONFIG_PACKAGE_%s=y\n' "$p" >> .config; done
+          for p in $separate printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn; do printf 'CONFIG_PACKAGE_%s=m\n' "$p" >> .config; done
+          for key in IMAGEOPT VERSIONOPT VERSION_REPO SIGN_EACH_PACKAGE; do sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config; done
+          printf 'CONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\nCONFIG_SIGN_EACH_PACKAGE=y\nCONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
+          PATH="/usr/bin:$PATH" make defconfig
+          check_config() {
+            if ! grep -Fx "$1" .config; then
+              echo "::error::Required configuration missing: $1"
+              missing_config=1
+            fi
+          }
+          missing_config=0
+          if ! grep -Fx 'Package: luci-app-usbip-control' tmp/.packageinfo; then
+            echo '::error::The USB/IP LuCI recipe did not enter the package registry'
+            missing_config=1
+          fi
+          check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
+          check_config 'CONFIG_USE_APK=y'
+          check_config 'CONFIG_SIGN_EACH_PACKAGE=y'
+          printf '%s\n' $builtin > "$RUNNER_TEMP/ap-builtin.txt"
+          printf '%s\n' $separate > "$RUNNER_TEMP/ap-separate.txt"
+          check_config 'CONFIG_TARGET_MULTI_PROFILE=y'
+          check_config 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y'
+          mapfile -t selected_profiles < <(grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+=y$' .config)
+          printf 'Selected image profile: %s\n' "${selected_profiles[@]}"
+          if [ "${#selected_profiles[@]}" -ne 1 ]; then
+            echo '::error::Expected exactly one image profile'
+            missing_config=1
+          fi
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall=[ym]$' .config; then
+            echo '::error::PassWall must remain excluded from this profile'
+            exit 1
+          fi
+          for p in $builtin; do check_config "CONFIG_PACKAGE_$p=y"; done
+          for p in $separate; do check_config "CONFIG_PACKAGE_$p=m"; done
+          test "$missing_config" = 0
+      - name: Measure the original-format RE-SS-01 FIT without building a firmware image
+        working-directory: upstream/action_build
+        shell: bash
+        run: |
+          export PATH="/usr/bin:$PATH"
+          make -j"$(nproc)" tools/install
+          make -j"$(nproc)" toolchain/install
+          make -j"$(nproc)" target/linux/compile
+          make -j"$(nproc)" target/linux/dtb
+          shopt -s nullglob
+          ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.60)
+          test "${#ks[@]}" -eq 1
+          k="$(realpath "${ks[0]}")"
+          grep -E '^CONFIG_(CC_OPTIMIZE_FOR_[^=]+|DEBUG_INFO_BTF|BPF_EVENTS|KPROBES|CGROUP_BPF|XDP_SOCKETS)=' "$k/.config" || true
+          readelf -SW "$k/vmlinux" > "$RUNNER_TEMP/kernel-size-sections.txt"
+          if grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-size-sections.txt"; then
+            printf 'present\n' > "$RUNNER_TEMP/re-ss-01-native-btf"
+          else
+            printf 'absent\n' > "$RUNNER_TEMP/re-ss-01-native-btf"
+            echo 'Native BTF not found; do not claim native BTF or DAE compatibility based on detached BTF.'
+          fi
+          dtb="$(dirname "$k")/image-ipq6000-re-ss-01.dtb"
+          test -s "$dtb"
+          result="$(mktemp -d "$RUNNER_TEMP/fit-check.XXXXXX")"
+          image="$k/arch/arm64/boot/Image"
+          test -s "$image"
+          cp "$image" "$result/Image"
+          staging_dir/host/bin/libdeflate-gzip -f -12 -k -S .gz "$result/Image"
+          scripts/mkits.sh -D jdcloud_re-ss-01 -o "$result/diagnostic.its" -k "$result/Image.gz" -C gzip -d "$dtb" -a 0x41000000 -e 0x41000000 -c config@cp03-c2 -A arm64 -v 6.18.60
+          staging_dir/host/bin/mkimage -f "$result/diagnostic.its" "$result/diagnostic.itb"
+          n="$(stat -c %s "$result/diagnostic.itb")"
+          limit=6291456
+          printf 'Kernel-only RE-SS-01 FIT: %s bytes; limit: %s; headroom: %s. No sysupgrade or firmware artifact produced.\n' "$n" "$limit" "$((limit-n))"
+          test "$n" -gt 0 && test "$n" -le "$limit"
+
+      - name: Compile full AP firmware and same-build packages
+        working-directory: upstream/action_build
+        shell: bash
+        run: |
+          export PATH="/usr/bin:$PATH"
+          echo 'Starting the formal firmware and package build, gated by the upstream profile and measured FIT.'
+          make download -j8 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-download.log"
+          make -j"$(nproc)" 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-build.log"
+      - name: Audit sysupgrade, default state, package signatures and ABI
+        working-directory: upstream/action_build
+        shell: bash
+        run: |
+          set -E
+          trap 'rc=$?; echo "::error::Artifact audit line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
+          export PATH="/usr/bin:$PATH"
+          shopt -s nullglob
+          images=(bin/targets/qualcommax/ipq60xx/*jdcloud_re-ss-01*squashfs-sysupgrade.bin)
+          test "${#images[@]}" -eq 1
+          image="${images[0]}"
+          test -s "$image"
+          out="$GITHUB_WORKSPACE/candidate"
+          mkdir -p "$out/firmware" "$out/same-build-apk"
+          fw="$out/firmware"
+          apk="$PWD/staging_dir/host/bin/apk"
+          test -x "$apk"
+          tar -tf "$image" > "$fw/tar-contents.txt"
+          root_member="$(grep -Ex '([.]/)?sysupgrade-jdcloud[_,]re-ss-01/root' "$fw/tar-contents.txt")"
+          image_dir="${root_member%/root}"
+          tar -xOf "$image" "$image_dir/CONTROL" | grep -Fx 'BOARD=jdcloud_re-ss-01'
+          fit="$RUNNER_TEMP/re-ss-01-image-kernel.itb"
+          tar -xOf "$image" "$image_dir/kernel" > "$fit"
+          kernel_bytes="$(stat -c %s "$fit")"
+          limit=6291456
+          test "$kernel_bytes" -gt 0 && test "$kernel_bytes" -le "$limit"
+          staging_dir/host/bin/mkimage -l "$fit" > "$fw/FIT.txt"
+          grep -F 'config@cp03-c2' "$fw/FIT.txt"
+          grep -Ei 'Compression:.*gzip' "$fw/FIT.txt"
+          grep -Ei 'Load Address:.*0x41000000' "$fw/FIT.txt"
+          grep -Ei 'Entry Point:.*0x41000000' "$fw/FIT.txt"
+          staging_dir/host/bin/fwtool -i "$fw/SYSUPGRADE-METADATA.json" "$image"
+          python3 - "$fw/SYSUPGRADE-METADATA.json" <<'CHECK_METADATA'
+          import json, sys
+          m=json.load(open(sys.argv[1]))
+          assert "jdcloud,re-ss-01" in m["supported_devices"], m
+          assert m["version"]["target"] == "qualcommax/ipq60xx", m
+          CHECK_METADATA
+          rootfs="$RUNNER_TEMP/re-ss-01-root.sqfs"
+          tar -xOf "$image" "$root_member" > "$rootfs"
+          unsquashfs -cat "$rootfs" www/luci-static/resources/view/status/include/10_system.js > "$RUNNER_TEMP/image-status.js"
+          grep -F 'build by jrccp' "$RUNNER_TEMP/image-status.js"
+          if grep -Fq 'build by ZqinKing' "$RUNNER_TEMP/image-status.js"; then exit 1; fi
+          unsquashfs -cat "$rootfs" etc/apk/repositories.d/distfeeds.list > "$fw/REPOSITORIES.txt"
+          cmp "$fw/REPOSITORIES.txt" files/etc/apk/repositories.d/distfeeds.list
+          grep -Fx "$UPSTREAM_APK_REPO/packages/aarch64_cortex-a53/base/packages.adb" "$fw/REPOSITORIES.txt"
+          if grep -E '^[[:space:]]*[^#].*(/kmods/|/targets/)' "$fw/REPOSITORIES.txt"; then exit 1; fi
+          unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|ttyd|collectd))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          dbroot="$RUNNER_TEMP/re-ss-01-apk-root"
+          unsquashfs -no-xattrs -d "$dbroot" "$rootfs" etc/apk/keys lib/apk/db
+          test -d "$dbroot/etc/apk/keys"
+          test -n "$(find "$dbroot/etc/apk/keys" -maxdepth 1 -type f -print -quit)"
+          find "$dbroot/etc/apk/keys" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > "$fw/APK-PUBLIC-KEYS.txt"
+          "$apk" --root "$dbroot" --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null list --installed > "$fw/IMAGE-PACKAGES.txt"
+          python3 - "$fw/IMAGE-PACKAGES.txt" "$RUNNER_TEMP/ap-builtin.txt" "$RUNNER_TEMP/ap-separate.txt" <<'CHECK_PACKAGES'
+          import re, sys
+          from pathlib import Path
+          manifest = Path(sys.argv[1]).read_text().splitlines()
+          builtin = set(Path(sys.argv[2]).read_text().split())
+          addons = set(Path(sys.argv[3]).read_text().split())
+          required = {"kernel", "ipq-wifi-jdcloud_re-ss-01", "kmod-ath11k", "kmod-ath11k-ahb"}
+          # Prefer an anchored manifest prefix plus a numeric version, not a substring.
+          present = lambda package: any(re.match(r"^" + re.escape(package) + r"-\d[^ ]* ", line) for line in manifest)
+          missing = sorted(p for p in (builtin | required) if not present(p))
+          extra = sorted(p for p in addons if present(p))
+          assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
+          CHECK_PACKAGES
+          abi="$(sed -nE 's/^kernel-(6\.18\.60[^ ]*) .*/\1/p' "$fw/IMAGE-PACKAGES.txt")"
+          test -n "$abi"
+          if ! [[ "$abi" =~ ^6\.18\.60~[[:xdigit:]]+-r[0-9]+$ ]]; then
+            echo "::error::Unrecognized kernel package ABI: $abi"
+            exit 1
+          fi
+          # Preserve the package output directory layout and its signed indexes. Never include build private keys.
+          while IFS= read -r -d '' pkg; do
+            install -D -m 0644 "$pkg" "$out/same-build-apk/$pkg"
+          done < <(find bin/packages bin/targets/qualcommax/ipq60xx/packages -type f \( -name '*.apk' -o -name 'packages.adb' \) -print0)
+          while IFS= read -r p; do
+            mapfile -d '' -t matches < <(find "$out/same-build-apk" -type f -name "$p-[0-9]*.apk" -print0)
+            test "${#matches[@]}" -eq 1 || { echo "::error::Expected one APK for $p, found ${#matches[@]}"; exit 1; }
+            "$apk" --keys-dir "$dbroot/etc/apk/keys" --no-network verify "${matches[0]}"
+            if [[ "$p" == kmod-* ]]; then
+              "$apk" adbdump "${matches[0]}" > "$RUNNER_TEMP/apk-$p.adbdump"
+              grep -F "kernel=$abi" "$RUNNER_TEMP/apk-$p.adbdump"
+            fi
+          done < "$RUNNER_TEMP/ap-separate.txt"
+          cp "$image" "$fw/"
+          cp "$RUNNER_TEMP/ap-builtin.txt" "$fw/Built-in-config.txt"
+          cp "$RUNNER_TEMP/ap-separate.txt" "$out/same-build-apk/Requested-addons.txt"
+          cp "$RUNNER_TEMP/ap-feeds.conf" "$fw/FEEDS.lock"
+          {
+            printf 'RE-SS-01 eMMC only. Offline audited candidate, not hardware tested. Do not flash until recovery and compatibility are verified.\n'
+            printf 'Build scripts: %s\nImmortalWrt: %s\nWorkflow: %s\nRun: %s\n' "$WOOD_REF" "$IMM_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+            printf 'FIT size: %s bytes; cap: %s bytes; remaining: %s bytes. LuCI: build by jrccp.\n' "$kernel_bytes" "$limit" "$((limit-kernel_bytes))"
+            printf 'Kernel package ABI: %s. Only use this run'\''s kmods, never rolling snapshot kmods.\n' "$abi"
+            printf 'Native kernel BTF: %s. Detached BTF is not proof of Honk/DAE runtime compatibility; no such claim is made.\n' "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")"
+            printf 'Optional services not in rootfs must be individually verified on device before enabling; no real Wi-Fi, USB/IP, IPTV, ttyd, statistics or traffic testing was conducted.\n'
+          } > "$fw/BUILD-INFO.txt"
+          cp "$fw/BUILD-INFO.txt" "$out/same-build-apk/"
+          for collection in "$fw" "$out/same-build-apk"; do
+            ( cd "$collection"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum --quiet -c SHA256SUMS )
+          done
+          echo "Offline artifact audit passed; final FIT $kernel_bytes/$limit bytes."
+      - name: Upload audited candidate firmware to Actions only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-6.18.60-AP-candidate-not-hardware-tested
+          path: candidate/firmware/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Upload independent signed same-build APK tree to Actions only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-6.18.60-AP-same-build-APK
+          path: candidate/same-build-apk/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Upload compile logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-6.18.60-AP-compile-logs
+          path: ${{ runner.temp }}/re-ss-01-ap-*.log
+          if-no-files-found: ignore
+          retention-days: 7
