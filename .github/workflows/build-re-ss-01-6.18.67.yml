@@ -99,9 +99,14 @@ jobs:
           grep -F 'Device/EmmcImage' "$RUNNER_TEMP/board.txt"
           grep -F 'config@cp03-c2' "$RUNNER_TEMP/board.txt"
           grep -F '6144k' "$RUNNER_TEMP/board.txt"
-          test ! -e package/luci-app-usbip-control
-          cp -a "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control" package/
-          chmod 0755 package/luci-app-usbip-control/root/usr/libexec/rpcd/usbip-control
+          usb_app=feeds/luci/applications/luci-app-usbip-control
+          test ! -e "$usb_app"
+          cp -a "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control" "$usb_app"
+          chmod 0755 "$usb_app/root/usr/libexec/rpcd/usbip-control"
+          sed -i '/^LUCI_TITLE/i LUCI_NAME:=luci-app-usbip-control\nPKG_VERSION:=0.1.0\nPKG_RELEASE:=1' "$usb_app/Makefile"
+          ./scripts/feeds update -i luci
+          ./scripts/feeds install -p luci luci-app-usbip-control
+          test -f package/feeds/luci/luci-app-usbip-control/Makefile
           grep -q '^START=80$' feeds/packages/net/usbip/files/usbipd.init
           ! grep -q '^boot()' feeds/packages/net/usbip/files/usbipd.init
           printf '\n# Start only after the LuCI firewall guard is live.\nboot() { return 0; }\n' >> feeds/packages/net/usbip/files/usbipd.init
@@ -168,6 +173,10 @@ jobs:
             fi
           }
           missing_config=0
+          if ! grep -Fx 'Package: luci-app-usbip-control' tmp/.packageinfo; then
+            echo '::error::The USB/IP LuCI recipe did not enter the package registry'
+            missing_config=1
+          fi
           check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
           check_config 'CONFIG_USE_APK=y'
           for key in $enabled; do check_config "CONFIG_$key=y"; done
