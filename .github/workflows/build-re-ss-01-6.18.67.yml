@@ -87,6 +87,10 @@ jobs:
           test "$(grep -c 'jffs2_bbc' "$theme_patch")" = 1
           sed -i '/jffs2_bbc/c\ ' "$theme_patch"
           ! grep -q 'jffs2_bbc' "$theme_patch"
+          device_cfg="wrt_core/deconfig/$MODEL.config"
+          grep -Fx 'CONFIG_TARGET_MULTI_PROFILE=y' "$device_cfg"
+          grep -Fx 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' "$device_cfg"
+          sed -Ei '/^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y$/! s/^(CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+)=y$/# \1 is not set/' "$device_cfg"
           ./build.sh "$MODEL" debug
           cd action_build
           test "$(git rev-parse HEAD)" = "$IMM_REF"
@@ -167,7 +171,14 @@ jobs:
           check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
           check_config 'CONFIG_USE_APK=y'
           for key in $enabled; do check_config "CONFIG_$key=y"; done
-          grep -Fx 'CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config
+          check_config 'CONFIG_TARGET_MULTI_PROFILE=y'
+          check_config 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y'
+          mapfile -t selected_profiles < <(grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+=y$' .config)
+          printf 'Selected image profile: %s\n' "${selected_profiles[@]}"
+          if [ "${#selected_profiles[@]}" -ne 1 ]; then
+            echo '::error::Expected exactly one image profile'
+            missing_config=1
+          fi
           if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall=[ym]$' .config; then
             echo '::error::PassWall must remain excluded from this profile'
             exit 1
