@@ -21,7 +21,8 @@ jobs:
       KZ_DAEDE_REF: 620cea519ac046be0655bc1d9fb7c46fa9711e64
       UPSTREAM_APK_REPO: https://downloads.immortalwrt.org/snapshots
       GIT_TERMINAL_PROMPT: '0'
-      PREFLIGHT_ONLY: '0'
+      PREFLIGHT_ONLY: '1'
+      FIT_SIZE_ONLY: '1'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -195,8 +196,8 @@ jobs:
               grep -F '127.0.0.1:2023' "$init" "$config"
             fi
           done
-          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS DAE_USE_KERNEL_BTF DAED_USE_KERNEL_BTF IMAGEOPT VERSIONOPT PACKAGE_dae PACKAGE_daed PACKAGE_luci-app-daede PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite PACKAGE_openwrt-keyring'
-          for key in $enabled KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH VERSION_REPO; do
+          enabled='DEVEL KERNEL_CC_OPTIMIZE_FOR_SIZE BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS DAE_USE_KERNEL_BTF DAED_USE_KERNEL_BTF IMAGEOPT VERSIONOPT PACKAGE_dae PACKAGE_daed PACKAGE_luci-app-daede PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite PACKAGE_openwrt-keyring'
+          for key in $enabled KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH VERSION_REPO; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
           done
           for key in $enabled; do printf 'CONFIG_%s=y\n' "$key" >> .config; done
@@ -233,6 +234,40 @@ jobs:
             check_config "CONFIG_PACKAGE_$p=y"
           done
           test "$missing_config" = 0
+      - name: Measure the original-format RE-SS-01 FIT without building a firmware image
+        if: env.FIT_SIZE_ONLY == '1'
+        working-directory: upstream/action_build
+        shell: bash
+        run: |
+          export PATH="/usr/bin:$PATH"
+          make -j"$(nproc)" tools/install
+          make -j"$(nproc)" toolchain/install
+          make -j"$(nproc)" target/linux/compile
+          make -j"$(nproc)" target/linux/dtb
+          shopt -s nullglob
+          ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.67)
+          test "${#ks[@]}" -eq 1
+          k="$(realpath "${ks[0]}")"
+          grep -Fx 'CONFIG_CC_OPTIMIZE_FOR_SIZE=y' "$k/.config"
+          grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "$k/.config"
+          grep -Fx 'CONFIG_BPF_EVENTS=y' "$k/.config"
+          grep -Fx 'CONFIG_CGROUP_BPF=y' "$k/.config"
+          grep -Fx 'CONFIG_XDP_SOCKETS=y' "$k/.config"
+          readelf -SW "$k/vmlinux" > "$RUNNER_TEMP/kernel-size-sections.txt"
+          grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-size-sections.txt"
+          dtb="$(dirname "$k")/image-ipq6000-re-ss-01.dtb"
+          test -s "$dtb"
+          result="$(mktemp -d "$RUNNER_TEMP/fit-check.XXXXXX")"
+          image="$k/arch/arm64/boot/Image"
+          test -s "$image"
+          cp "$image" "$result/Image"
+          staging_dir/host/bin/libdeflate-gzip -f -12 -k -S .gz "$result/Image"
+          scripts/mkits.sh -D jdcloud_re-ss-01 -o "$result/diagnostic.its" -k "$result/Image.gz" -C gzip -d "$dtb" -a 0x41000000 -e 0x41000000 -c config@cp03-c2 -A arm64 -v 6.18.67
+          staging_dir/host/bin/mkimage -f "$result/diagnostic.its" "$result/diagnostic.itb"
+          n="$(stat -c %s "$result/diagnostic.itb")"
+          limit=6291456
+          printf 'Kernel-only RE-SS-01 FIT: %s bytes; limit: %s; headroom: %s. No sysupgrade or firmware artifact produced.\n' "$n" "$limit" "$((limit-n))"
+          test "$n" -gt 0 && test "$n" -le "$limit"
       - name: Build the RE-SS-01 candidate
         if: env.PREFLIGHT_ONLY != '1'
         working-directory: upstream/action_build
