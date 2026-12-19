@@ -71,6 +71,11 @@ jobs:
           test "$(grep -c '^    apply_passwall_fixes$' "$updater")" = 1
           sed -i '/^    apply_passwall_fixes$/d' "$updater"
           bash -n "$updater"
+          # Rebase only the changed boot-script context, not the migration logic.
+          theme_patch=wrt_core/patches/luci-theme-vantage-bootstrap-migration.patch
+          test "$(grep -c 'jffs2_bbc' "$theme_patch")" = 1
+          sed -i '/jffs2_bbc/c\ ' "$theme_patch"
+          ! grep -q 'jffs2_bbc' "$theme_patch"
           ./build.sh "$MODEL" debug
           cd action_build
           test "$(git rev-parse HEAD)" = "$IMM_REF"
