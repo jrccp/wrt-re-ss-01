@@ -2,7 +2,7 @@ name: RE-SS-01 ImmortalWrt 6.18.67 USB-IP candidate
 on:
   push:
     branches: [usbip-control-preflight]
-    paths: ['usbip-control-source-0.1-preflight.zip', 'usbip-control-source-0.1-preflight.zip.b64']
+    paths: ['usbip-control-source-0.1-preflight.zip', 'usbip-control-source-0.1-preflight.zip.b64', '.github/workflows/build-re-ss-01-6.18.67.yml']
 permissions:
   contents: read
 concurrency:
@@ -48,7 +48,9 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
           docker system prune -af || true
           sudo bash wrt_core/ci/setup_ci_environment.sh
-          command -v unsquashfs >/dev/null || sudo apt-get install -y squashfs-tools
+          sudo apt-get install -y clang llvm squashfs-tools
+          /usr/bin/clang --target=bpfel -x c -c -o "$RUNNER_TEMP/clang-bpf-check.o" /dev/null
+          /usr/bin/llvm-strip --version >/dev/null
       - name: Prepare ImmortalWrt and verify device and packages
         working-directory: upstream
         shell: bash
@@ -62,6 +64,13 @@ jobs:
           printf '\nCOMMIT_HASH=%s\n' "$IMM_REF" >> "$cfg"
           bash wrt_core/ci/pre_clone_action.sh "$MODEL"
           git -C action_build fetch --no-tags --depth=1 origin "$IMM_REF"
+          # This profile excludes PassWall; do not patch its unused source.
+          updater=wrt_core/update.sh
+          grep -Fx 'CONFIG_PACKAGE_luci-app-passwall=n' wrt_core/deconfig/fragments/ap_wood.config
+          case ",$REMOVE_CONFIG_FRAGMENTS," in *,proxy,*) ;; *) exit 1 ;; esac
+          test "$(grep -c '^    apply_passwall_fixes$' "$updater")" = 1
+          sed -i '/^    apply_passwall_fixes$/d' "$updater"
+          bash -n "$updater"
           ./build.sh "$MODEL" debug
           cd action_build
           test "$(git rev-parse HEAD)" = "$IMM_REF"
@@ -84,15 +93,41 @@ jobs:
           chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
           sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
           printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
-          make defconfig
+          for service in dae daed; do
+            init="feeds/packages/net/$service/files/$service.init"
+            config="feeds/packages/net/$service/files/$service.config"
+            test -f "$init"
+            ! grep -Eq '^[[:space:]]*boot[[:space:]]*\(' "$init"
+            grep -Eq "option enabled '0'" "$config"
+            printf '\nboot() { return 0; }\n' >> "$init"
+            if [ "$service" = daed ]; then
+              sed -i 's/0\.0\.0\.0:2023/127.0.0.1:2023/g' "$init" "$config"
+              grep -F '127.0.0.1:2023' "$init" "$config"
+            fi
+          done
+          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS PACKAGE_dae PACKAGE_daed PACKAGE_dae-geoip PACKAGE_dae-geosite PACKAGE_daed-geoip PACKAGE_daed-geosite'
+          for key in $enabled KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+          done
+          for key in $enabled; do printf 'CONFIG_%s=y\n' "$key" >> .config; done
+          printf '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\n' >> .config
+          PATH="/usr/bin:$PATH" make defconfig
+          for key in $enabled KERNEL_BPF_EVENTS KERNEL_DEBUG_INFO_BTF; do
+            grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing DAE/BPF requirement CONFIG_$key"; exit 1; }
+          done
           grep -Fx 'CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config
-          for p in luci-app-usbip-control firewall4 usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-ttyd ttyd dawn umdns luci-app-statistics collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-honk luci-app-nikki luci-app-lucky luci-app-samba4 luci-app-p910nd; do
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall=[ym]$' .config; then
+            echo '::error::PassWall must remain excluded from this profile'
+            exit 1
+          fi
+          for p in luci-app-usbip-control firewall4 usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-ttyd ttyd dawn umdns luci-app-statistics collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-honk luci-app-nikki lucky luci-app-lucky honk vmlinux-btf luci-app-samba4 luci-app-p910nd; do
             grep -Fx "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Required package not selected: $p"; exit 1; }
           done
       - name: Build the RE-SS-01 candidate
         working-directory: upstream/action_build
         shell: bash
         run: |
+          export PATH="/usr/bin:$PATH"
           make download -j"$(nproc)"
           make -j"$(nproc)" || make -j1 V=s
       - name: Verify image defaults, FIT and checksum
@@ -114,6 +149,20 @@ jobs:
           tar -xOf "${img[0]}" "$root" > "$sq"
           unsquashfs -cat "$sq" lib/apk/db/installed > "$out/IMAGE-PACKAGES.db"
           grep -Fx 'P:luci-app-usbip-control' "$out/IMAGE-PACKAGES.db"
+          for p in dae daed dae-geoip dae-geosite daed-geoip daed-geosite honk vmlinux-btf lucky luci-app-lucky; do
+            grep -Fx "P:$p" "$out/IMAGE-PACKAGES.db"
+          done
+          for service in dae daed; do
+            unsquashfs -cat "$sq" "usr/bin/$service" >/dev/null
+            unsquashfs -cat "$sq" "etc/init.d/$service" | grep -F 'boot() { return 0; }'
+            unsquashfs -cat "$sq" "etc/config/$service" | grep -F "option enabled '0'"
+          done
+          unsquashfs -cat "$sq" etc/config/daed | grep -F "127.0.0.1:2023"
+          kelf=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.67/vmlinux)
+          test "${#kelf[@]}" -eq 1
+          readelf -SW "${kelf[0]}" > "$RUNNER_TEMP/kernel-sections.txt"
+          grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-sections.txt" > "$out/KERNEL-BTF.txt"
+          if grep -Fxq 'P:luci-app-passwall' "$out/IMAGE-PACKAGES.db"; then exit 1; fi
           awk '/^P:/{p=$0} /^V:6\.18\.67/ && p=="P:kernel"{ok=1} END{exit !ok}' "$out/IMAGE-PACKAGES.db"
           unsquashfs -cat "$sq" www/luci-static/resources/view/status/include/10_system.js | grep -F 'build by jrccp'
           unsquashfs -cat "$sq" www/luci-static/resources/view/usbip-control.js >/dev/null
@@ -125,7 +174,7 @@ jobs:
           ! grep -F '90-usbip-autobind' "$RUNNER_TEMP/rootfs-list.txt"
           printf 'RE-SS-01 only; kernel 6.18.67; FIT %s bytes. Not hardware-tested. Do not flash without verified recovery.\n' "$n" > "$out/BUILD-INFO.txt"
           cp "${img[0]}" "$out/"
-          (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd "$out"; sha256sum -- *.bin IMAGE-PACKAGES.db KERNEL-BTF.txt tar-contents.txt BUILD-INFO.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: RE-SS-01-6.18.67-usbip-not-hardware-tested
