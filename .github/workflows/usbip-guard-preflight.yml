@@ -1,0 +1,61 @@
+name: USB-IP firewall preflight (no firmware)
+on:
+  push:
+    branches: [usbip-control-preflight]
+    paths: ['.github/workflows/usbip-guard-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  packet-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify allowlisted LAN IPv4, WAN denial, IPv6 denial and expiry
+        shell: bash
+        run: |
+          command -v nft >/dev/null || (sudo apt-get update && sudo apt-get install -y nftables)
+          sudo bash <<'TEST'
+          set -euo pipefail
+          R=usbip-router; L=usbip-lan; W=usbip-wan
+          server=''
+          cleanup() { if [ -n "$server" ]; then kill "$server" 2>/dev/null || :; fi; for n in "$R" "$L" "$W"; do ip netns del "$n" 2>/dev/null || :; done; }
+          trap cleanup EXIT
+          for n in "$R" "$L" "$W"; do ip netns add "$n"; ip -n "$n" link set lo up; done
+          ip link add br-lan netns "$R" type veth peer name l0 netns "$L"
+          ip link add wan0 netns "$R" type veth peer name w0 netns "$W"
+          ip -n "$R" link set br-lan up; ip -n "$R" link set wan0 up
+          ip -n "$L" link set l0 up; ip -n "$W" link set w0 up
+          ip -n "$R" addr add 10.77.1.1/24 dev br-lan; ip -n "$R" addr add 10.77.2.1/24 dev wan0
+          ip -n "$L" addr add 10.77.1.10/24 dev l0; ip -n "$L" addr add 10.77.1.11/24 dev l0
+          ip -n "$W" addr add 10.77.2.10/24 dev w0
+          ip -n "$R" -6 addr add fd00:77:1::1/64 dev br-lan nodad
+          ip -n "$L" -6 addr add fd00:77:1::10/64 dev l0 nodad
+          ip netns exec "$R" nft -f - <<'RULES'
+          table inet fw4 {
+            set usbip_control_peers {
+              type ipv4_addr
+              flags timeout
+              timeout 30m
+            }
+            chain usbip_control_input {
+              type filter hook input priority -10; policy accept;
+              iifname "br-lan" ip saddr @usbip_control_peers tcp dport 3240 return
+              tcp dport 3240 drop
+            }
+          }
+          RULES
+          ip netns exec "$R" python3 -c 'import socket; s=socket.socket(socket.AF_INET6); s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0); s.bind(("::",3240)); s.listen(); exec("while True: s.accept()[0].close()")' &
+          server=$!
+          sleep 1
+          probe() { ip netns exec "$1" python3 -c 'import socket,sys; t,a=sys.argv[1:3]; s=socket.socket(socket.AF_INET6 if ":" in t else socket.AF_INET); s.settimeout(.7); s.bind((a,0)); s.connect((t,3240))' "$2" "$3"; }
+          blocked() { if probe "$@" 2>/dev/null; then echo 'FAIL: unexpected connection'; exit 1; fi; }
+          blocked "$L" 10.77.1.1 10.77.1.10
+          ip netns exec "$R" nft add element inet fw4 usbip_control_peers '{ 10.77.1.10 timeout 4s }'
+          probe "$L" 10.77.1.1 10.77.1.10
+          blocked "$L" 10.77.1.1 10.77.1.11
+          blocked "$W" 10.77.2.1 10.77.2.10
+          blocked "$L" fd00:77:1::1 fd00:77:1::10
+          sleep 4
+          blocked "$L" 10.77.1.1 10.77.1.10
+          echo 'PASS: default deny, allowlisted IPv4, non-allowlisted LAN and WAN blocked, IPv6 disabled, expiry enforced'
+          TEST
