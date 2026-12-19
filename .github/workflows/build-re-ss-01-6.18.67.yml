@@ -149,7 +149,7 @@ jobs:
               grep -F '127.0.0.1:2023' "$init" "$config"
             fi
           done
-          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS DAE_USE_KERNEL_BTF DAED_USE_KERNEL_BTF VERSIONOPT PACKAGE_dae PACKAGE_daed PACKAGE_luci-app-daede PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite PACKAGE_openwrt-keyring'
+          enabled='DEVEL BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS DAE_USE_KERNEL_BTF DAED_USE_KERNEL_BTF IMAGEOPT VERSIONOPT PACKAGE_dae PACKAGE_daed PACKAGE_luci-app-daede PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite PACKAGE_openwrt-keyring'
           for key in $enabled KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH VERSION_REPO; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
           done
@@ -157,19 +157,25 @@ jobs:
           printf '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\n' >> .config
           printf 'CONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
           PATH="/usr/bin:$PATH" make defconfig
-          grep -Fx "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\"" .config
-          grep -Fx 'CONFIG_USE_APK=y' .config
-          for key in $enabled KERNEL_BPF_EVENTS KERNEL_DEBUG_INFO_BTF; do
-            grep -Fx "CONFIG_$key=y" .config || { echo "::error::Missing DAE/BPF requirement CONFIG_$key"; exit 1; }
-          done
+          check_config() {
+            if ! grep -Fx "$1" .config; then
+              echo "::error::Required configuration missing: $1"
+              missing_config=1
+            fi
+          }
+          missing_config=0
+          check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
+          check_config 'CONFIG_USE_APK=y'
+          for key in $enabled; do check_config "CONFIG_$key=y"; done
           grep -Fx 'CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y' .config
           if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall=[ym]$' .config; then
             echo '::error::PassWall must remain excluded from this profile'
             exit 1
           fi
           for p in luci-app-usbip-control firewall4 usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-ttyd ttyd dawn umdns luci-app-statistics collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-honk luci-app-nikki lucky luci-app-lucky honk vmlinux-btf luci-app-samba4 luci-app-p910nd; do
-            grep -Fx "CONFIG_PACKAGE_$p=y" .config || { echo "::error::Required package not selected: $p"; exit 1; }
+            check_config "CONFIG_PACKAGE_$p=y"
           done
+          test "$missing_config" = 0
       - name: Build the RE-SS-01 candidate
         if: env.PREFLIGHT_ONLY != '1'
         working-directory: upstream/action_build
