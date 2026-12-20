@@ -300,6 +300,38 @@ jobs:
           grep -F "option enabled '0'" "$daede_src/dae/files/dae.config"
           install -d package/jrccp-daede/daed/files
           cp -a "$daede_src/dae" "$daede_src/luci-app-daede" package/jrccp-daede/
+          # Strict JSON gate reproduced from the exact pinned upstream ACL.
+          # Remove only the two-line explanatory C-style comment; keep every permission.
+          python3 - package/jrccp-daede/luci-app-daede/root <<'DAEDE_ACL_JSON'
+          import json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          acl=root/'usr/share/rpcd/acl.d/luci-app-daede.json'
+          src=acl.read_text(encoding='utf-8')
+          comment='\t\t\t\t/* /var 在 OpenWrt 是 /tmp 的符号链接，rpcd 的 file.write 会按 realpath\n\t\t\t\t   结果重查一次 ACL，所以临时路径也要授权 */\n'
+          assert src.count(comment)==1, 'Unexpected daede ACL source; investigate, do not auto-strip'
+          try:
+              json.loads(src)
+          except json.JSONDecodeError as e:
+              assert e.lineno==60 and e.colno==5 and e.pos==2667, str(e)
+          else:
+              raise AssertionError('Pinned invalid ACL unexpectedly parsed')
+          fixed=src.replace(comment,'',1)
+          data=json.loads(fixed)
+          assert data['luci-app-daede']['write']['file']['/var/log/dae/dae.log']==['write']
+          assert data['luci-app-daede']['write']['file']['/tmp/log/dae/dae.log']==['write']
+          acl.write_text(fixed,encoding='utf-8')
+          for folder in ('usr/share/rpcd/acl.d','usr/share/luci/menu.d'):
+              paths=list((root/folder).glob('*.json'))
+              assert paths,folder
+              for p in paths:
+                  try:
+                      d=json.loads(p.read_text(encoding='utf-8'))
+                  except json.JSONDecodeError as e:
+                      raise RuntimeError(f'{p}: {e}') from e
+                  assert isinstance(d,dict) and d,p
+                  print('Strict source JSON PASS',p)
+          DAEDE_ACL_JSON
           # The UI installer copies the daed config as a template even in dae-only mode.
           cp "$daede_src/daed/files/daed.config" package/jrccp-daede/daed/files/
           # Remove only the competing generated feed symlink, never edit upstream feed source.
@@ -679,12 +711,17 @@ jobs:
           paths = {x.removeprefix("squashfs-root") for x in Path(listing).read_text().splitlines() if x.startswith("squashfs-root/")}
           def cat(p):
               return subprocess.check_output([unsquash,'-cat',rootfs,p.lstrip('/')])
+          def jsoncat(p):
+              try:
+                  return json.loads(cat(p))
+              except json.JSONDecodeError as e:
+                  raise RuntimeError(f'Invalid installed JSON {p}: {e}') from e
           def jscheck(p):
               subprocess.run(['node','--check'],input=cat(p),stdout=subprocess.DEVNULL,check=True)
           acl_paths = sorted(p for p in paths if p.startswith('/usr/share/rpcd/acl.d/') and p.endswith('.json'))
           acl = {}
           for p in acl_paths:
-              d=json.loads(cat(p))
+              d=jsoncat(p)
               assert isinstance(d,dict), p
               acl.update(d)
           rows=[]
@@ -703,7 +740,7 @@ jobs:
               if p.startswith('luci-app-'):
                   assert menus or legacy,('no frontend menu/controller',p)
               for m in menus:
-                  d=json.loads(cat(m))
+                  d=jsoncat(m)
                   assert isinstance(d,dict) and d,m
                   for node,value in d.items():
                       if not isinstance(value,dict): continue
