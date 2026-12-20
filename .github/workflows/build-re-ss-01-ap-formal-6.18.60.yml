@@ -1,4 +1,4 @@
-name: RE-SS-01 6.18.60 Wood full AP candidate (jrccp)
+name: RE-SS-01 6.18.60 native BTF full AP gated (jrccp)
 on:
   push:
     branches: [usbip-control-preflight]
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: re-ss-01-imm-6-18-60-ap-full
+  group: re-ss-01-imm-6-18-60-ap-native-btf
   cancel-in-progress: false
 jobs:
   candidate:
@@ -50,7 +50,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
           docker system prune -af || true
           sudo bash wrt_core/ci/setup_ci_environment.sh
-          sudo apt-get install -y clang llvm squashfs-tools qemu-user
+          sudo apt-get install -y clang llvm squashfs-tools qemu-user u-boot-tools
           /usr/bin/clang --target=bpfel -x c -c -o "$RUNNER_TEMP/clang-bpf-check.o" /dev/null
           /usr/bin/llvm-strip --version >/dev/null
       - name: Prepare ImmortalWrt and verify device and packages
@@ -218,10 +218,47 @@ jobs:
           # Keep Wood's original RE-SS-01 per-device default package (including CUPS).
           grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
           # The user wants a full image, not a split userland package plan.
-          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue'
+          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue dae luci-app-daede kmod-xdp-sockets-diag'
           separate=''
           for p in $builtin; do sed -i "/^CONFIG_PACKAGE_${p}=/d; /^# CONFIG_PACKAGE_${p} is not set$/d" .config; done
           for p in $builtin; do printf 'CONFIG_PACKAGE_%s=y\n' "$p" >> .config; done
+
+          # Native BTF is a hard requirement, not replaced by Wood detached BTF.
+          # Use the maintained daede frontend and its dae backend, never archived daed.
+          daede_ref=0a2001379fcaca37e1570dd2b60930ca80d03a38
+          daede_src="$RUNNER_TEMP/daede-source"
+          git init -q "$daede_src"
+          git -C "$daede_src" fetch --no-tags --depth=1 https://github.com/kenzok8/openwrt-daede.git "$daede_ref"
+          git -C "$daede_src" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$daede_src" rev-parse HEAD)" = "$daede_ref"
+          grep -Fx 'PKG_VERSION:=2026.12.10' "$daede_src/dae/Makefile"
+          grep -Fx 'PKG_VERSION:=1.17.0' "$daede_src/luci-app-daede/Makefile"
+          grep -F 'config DAE_USE_KERNEL_BTF' "$daede_src/dae/Makefile"
+          grep -F 'PACKAGE_$(PKG_NAME)_dae:dae' "$daede_src/luci-app-daede/Makefile"
+          grep -F "option enabled '0'" "$daede_src/dae/files/dae.config"
+          install -d package/jrccp-daede/daed/files
+          cp -a "$daede_src/dae" "$daede_src/luci-app-daede" package/jrccp-daede/
+          # The UI installer copies the daed config as a template even in dae-only mode.
+          cp "$daede_src/daed/files/daed.config" package/jrccp-daede/daed/files/
+          # Remove only the competing generated feed symlink, never edit upstream feed source.
+          if [ -e package/feeds/packages/dae ] || [ -L package/feeds/packages/dae ]; then
+            test -L package/feeds/packages/dae
+            rm -- package/feeds/packages/dae
+          fi
+          grep -Fx $'\toption active_backend \'daed\'' package/jrccp-daede/luci-app-daede/root/etc/config/daede
+          sed -i "s/option active_backend 'daed'/option active_backend 'dae'/" package/jrccp-daede/luci-app-daede/root/etc/config/daede
+          rm -f tmp/info/.scan-packageinfo.stamp
+          for key in PACKAGE_daed PACKAGE_luci-app-daede_daed PACKAGE_luci-app-daede_dae DAE_USE_KERNEL_BTF DAE_USE_VMLINUX_BTF; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+          done
+          printf 'CONFIG_PACKAGE_luci-app-daede_dae=y\nCONFIG_DAE_USE_KERNEL_BTF=y\n# CONFIG_PACKAGE_daed is not set\n# CONFIG_PACKAGE_luci-app-daede_daed is not set\n# CONFIG_DAE_USE_VMLINUX_BTF is not set\n' >> .config
+          printf 'kenzok8/openwrt-daede %s (dae backend only)\n' "$daede_ref" > "$RUNNER_TEMP/DAEDE.lock"
+          btf_flags='DEVEL KERNEL_CC_OPTIMIZE_FOR_SIZE BPF_TOOLCHAIN_HOST KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_KPROBES KERNEL_BPF_EVENTS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS'
+          for key in $btf_flags KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE KERNEL_DEBUG_INFO_REDUCED BPF_TOOLCHAIN_HOST_PATH; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+          done
+          for key in $btf_flags; do printf 'CONFIG_%s=y\n' "$key" >> .config; done
+          printf '# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set\nCONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"\n' >> .config
 
           # TTYD: locked packages feed already carries the libwebsockets 5.1 event-loop fix.
           grep -Fx 'PKG_VERSION:=1.7.7' feeds/packages/utils/ttyd/Makefile
@@ -282,7 +319,7 @@ jobs:
               n=0
               for i,line in enumerate(lines):
                   if '$(call prepare_rootfs,' in line and a in line:
-                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd samba4 wsdd2)')
+                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd samba4 wsdd2 dae daed)')
                       n+=1
               assert n==count,(path,n)
               p.write_text(''.join(lines))
@@ -305,6 +342,27 @@ jobs:
           check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
           check_config 'CONFIG_USE_APK=y'
           check_config 'CONFIG_SIGN_EACH_PACKAGE=y'
+          for key in $btf_flags; do check_config "CONFIG_$key=y"; done
+          check_config 'CONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"'
+          check_config 'CONFIG_PACKAGE_luci-app-daede_dae=y'
+          check_config 'CONFIG_DAE_USE_KERNEL_BTF=y'
+          if grep -Eq '^CONFIG_(PACKAGE_daed|PACKAGE_luci-app-daede_daed|DAE_USE_VMLINUX_BTF)=[ym]$' .config; then exit 1; fi
+          grep -Fx 'Source-Makefile: package/jrccp-daede/dae/Makefile' tmp/.packageinfo
+          grep -Fx 'Source-Makefile: package/jrccp-daede/luci-app-daede/Makefile' tmp/.packageinfo
+          python3 - <<'CHECK_DAEDE'
+          from pathlib import Path
+          import re
+          s=Path('tmp/.packageinfo').read_text()
+          for name,version in [('dae','2026.12.10-r1'),('luci-app-daede','1.17.0-r1')]:
+              hits=re.findall(rf'(?m)^Package: {re.escape(name)}\n(?:(?!^Package: ).*(?:\n|$))*?',s)
+              assert len(hits)==1,(name,len(hits))
+              start=s.index('Package: '+name+'\n')
+              end=s.find('\n@@',start)
+              block=s[start:end if end!=-1 else len(s)]
+              assert 'Version: '+version in block,(name,block[:300])
+          CHECK_DAEDE
+          if grep -Fxq 'CONFIG_KERNEL_DEBUG_INFO_REDUCED=y' .config; then exit 1; fi
+          if grep -Fxq 'CONFIG_KERNEL_CC_OPTIMIZE_FOR_PERFORMANCE=y' .config; then exit 1; fi
           printf '%s\n' $builtin > "$RUNNER_TEMP/ap-builtin.txt"
           : > "$RUNNER_TEMP/ap-separate.txt"
           check_config 'CONFIG_TARGET_MULTI_PROFILE=y'
@@ -335,19 +393,20 @@ jobs:
           ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.60)
           test "${#ks[@]}" -eq 1
           k="$(realpath "${ks[0]}")"
-          grep -E '^CONFIG_(CC_OPTIMIZE_FOR_[^=]+|DEBUG_INFO_BTF|BPF_EVENTS|KPROBES|CGROUP_BPF|XDP_SOCKETS)=' "$k/.config" || true
+          for key in CC_OPTIMIZE_FOR_SIZE DEBUG_INFO_BTF BPF_EVENTS KPROBES CGROUP_BPF XDP_SOCKETS BPF_SYSCALL; do
+            grep -Fx "CONFIG_$key=y" "$k/.config"
+          done
           readelf -SW "$k/vmlinux" > "$RUNNER_TEMP/kernel-size-sections.txt"
-          if grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-size-sections.txt"; then
-            printf 'present\n' > "$RUNNER_TEMP/re-ss-01-native-btf"
-          else
-            printf 'absent\n' > "$RUNNER_TEMP/re-ss-01-native-btf"
-            echo 'Native BTF not found; do not claim native BTF or DAE compatibility based on detached BTF.'
-          fi
+          grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-size-sections.txt"
+          readelf -sW "$k/vmlinux" | awk '/ __start_BTF$/{start=1} / __stop_BTF$/{stop=1} END{exit !(start&&stop)}'
+          printf 'present\n' > "$RUNNER_TEMP/re-ss-01-native-btf"
+          grep -E '^CONFIG_(CC_OPTIMIZE_FOR_SIZE|DEBUG_INFO_BTF|BPF_EVENTS|KPROBES|CGROUP_BPF|XDP_SOCKETS|BPF_SYSCALL)=y$' "$k/.config" > "$RUNNER_TEMP/native-btf-config.txt"
           dtb="$(dirname "$k")/image-ipq6000-re-ss-01.dtb"
           test -s "$dtb"
           result="$(mktemp -d "$RUNNER_TEMP/fit-check.XXXXXX")"
           image="$k/arch/arm64/boot/Image"
           test -s "$image"
+          sha256sum "$image" | awk '{print $1}' > "$RUNNER_TEMP/preflight-kernel-sha256"
           cp "$image" "$result/Image"
           staging_dir/host/bin/libdeflate-gzip -f -12 -k -S .gz "$result/Image"
           scripts/mkits.sh -D jdcloud_re-ss-01 -o "$result/diagnostic.its" -k "$result/Image.gz" -C gzip -d "$dtb" -a 0x41000000 -e 0x41000000 -c config@cp03-c2 -A arm64 -v 6.18.60
@@ -398,6 +457,13 @@ jobs:
           grep -Ei 'Compression:.*gzip' "$fw/FIT.txt"
           grep -Ei 'Load Address:.*0x41000000' "$fw/FIT.txt"
           grep -Ei 'Entry Point:.*0x41000000' "$fw/FIT.txt"
+          # Prove the kernel payload in the actual upgrade image is the native-BTF kernel measured earlier.
+          dumpimage -T flat_dt -p 0 -o "$RUNNER_TEMP/image-kernel.gz" "$fit"
+          gzip -dc "$RUNNER_TEMP/image-kernel.gz" | sha256sum | awk '{print $1}' > "$fw/KERNEL-RAW-SHA256.txt"
+          cmp "$RUNNER_TEMP/preflight-kernel-sha256" "$fw/KERNEL-RAW-SHA256.txt"
+          test "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")" = present
+          cp "$RUNNER_TEMP/native-btf-config.txt" "$fw/NATIVE-BTF-CONFIG.txt"
+          grep -E '[[:space:]]\.BTF[[:space:]]' "$RUNNER_TEMP/kernel-size-sections.txt" > "$fw/NATIVE-BTF-SECTION.txt"
           staging_dir/host/bin/fwtool -i "$fw/SYSUPGRADE-METADATA.json" "$image"
           python3 - "$fw/SYSUPGRADE-METADATA.json" <<'CHECK_METADATA'
           import json, sys
@@ -407,6 +473,21 @@ jobs:
           CHECK_METADATA
           rootfs="$RUNNER_TEMP/re-ss-01-root.sqfs"
           tar -xOf "$image" "$root_member" > "$rootfs"
+          # Compare actual installed LuCI USB/IP assets/ACL/RPC/firewall to reviewed source.
+          src="$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
+          paths='www/luci-static/resources/view/usbip-control.js usr/share/luci/menu.d/luci-app-usbip-control.json usr/share/rpcd/acl.d/luci-app-usbip-control.json usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/server.sh'
+          for p in $paths; do
+            case "$p" in www/*) source="htdocs/${p#www/}";; *) source="root/$p";; esac
+            unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/usbip-asset"
+            cmp "$RUNNER_TEMP/usbip-asset" "$src/$source"
+            printf 'MATCH %s\n' "$p" >> "$fw/USBIP-FRONTEND.txt"
+          done
+          unsquashfs -cat "$rootfs" etc/config/dae > "$RUNNER_TEMP/dae-default"
+          grep -F "option enabled '0'" "$RUNNER_TEMP/dae-default"
+          unsquashfs -cat "$rootfs" etc/config/daede > "$RUNNER_TEMP/daede-default"
+          grep -F "option active_backend 'dae'" "$RUNNER_TEMP/daede-default"
+          cp "$RUNNER_TEMP/DAEDE.lock" "$fw/DAEDE.lock"
+          # Keep newly added proxy engines off. No migration of private configuration.
           unsquashfs -cat "$rootfs" www/luci-static/resources/view/status/include/10_system.js > "$RUNNER_TEMP/image-status.js"
           grep -F 'build by jrccp' "$RUNNER_TEMP/image-status.js"
           if grep -Fq 'build by ZqinKing' "$RUNNER_TEMP/image-status.js"; then exit 1; fi
@@ -416,10 +497,10 @@ jobs:
           if grep -E '^[[:space:]]*[^#].*(/kmods/|/targets/)' "$fw/REPOSITORIES.txt"; then exit 1; fi
           unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
           grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           # Verify links from an unambiguous path-only listing (verbose listings contain link targets).
           unsquashfs -ll "$rootfs" > "$RUNNER_TEMP/full-root-links.txt"
-          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
+          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
           grep -E 'squashfs-root/etc/rc.d/S[0-9]+ttyd( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
           unsquashfs -cat "$rootfs" bin/config_generate > "$RUNNER_TEMP/config_generate"
           grep -F '192.168.7.1' "$RUNNER_TEMP/config_generate"
@@ -508,6 +589,62 @@ jobs:
           cleanup_tty
           trap - EXIT
           printf '%s\n' 'ARM ttyd QEMU loopback: two HTTP requests and two WebSocket upgrade/reconnect attempts passed; actual LuCI user login still needs hardware.' > "$fw/TTYD-SMOKE.txt"
+          # Audit every requested package's own files and LuCI routes/ACLs.
+          pkgdb="$RUNNER_TEMP/all-package-files"
+          unsquashfs -no-xattrs -d "$pkgdb" "$rootfs" lib/apk/packages
+          python3 - "$rootfs" "$(command -v unsquashfs)" "$RUNNER_TEMP/ap-builtin.txt" "$RUNNER_TEMP/re-ss-01-root-files.txt" "$pkgdb" "$fw/PACKAGE-AUDIT.tsv" <<'CHECK_ALL_FILES'
+          import json, re, subprocess, sys
+          from pathlib import Path
+          rootfs, unsquash, builtins, listing, dbdir = sys.argv[1:6]
+          report = Path(sys.argv[6])
+          paths = {x.removeprefix("squashfs-root") for x in Path(listing).read_text().splitlines() if x.startswith("squashfs-root/")}
+          def cat(p):
+              return subprocess.check_output([unsquash,'-cat',rootfs,p.lstrip('/')])
+          def jscheck(p):
+              subprocess.run(['node','--check'],input=cat(p),stdout=subprocess.DEVNULL,check=True)
+          acl_paths = sorted(p for p in paths if p.startswith('/usr/share/rpcd/acl.d/') and p.endswith('.json'))
+          acl = {}
+          for p in acl_paths:
+              d=json.loads(cat(p))
+              assert isinstance(d,dict), p
+              acl.update(d)
+          rows=[]
+          for p in Path(builtins).read_text().split():
+              f=Path(dbdir)/'lib/apk/packages'/(p+'.list')
+              assert f.is_file(),('missing APK file database',p)
+              owned=f.read_text().splitlines()
+              assert len(set(owned))==len(owned),('duplicate paths',p)
+              missing=set(owned)-paths
+              assert not missing,('missing installed files',p,sorted(missing))
+              menus=[x for x in owned if x.startswith('/usr/share/luci/menu.d/') and x.endswith('.json')]
+              legacy=[x for x in owned if x.startswith('/usr/lib/lua/luci/controller/') and x.endswith('.lua')]
+              ownacl=[x for x in owned if x.startswith('/usr/share/rpcd/acl.d/') and x.endswith('.json')]
+              views=[x for x in owned if x.startswith('/www/luci-static/resources/') and x.endswith('.js')]
+              services=[x.rsplit('/',1)[1] for x in owned if x.startswith('/etc/init.d/')]
+              if p.startswith('luci-app-'):
+                  assert menus or legacy,('no frontend menu/controller',p)
+              for m in menus:
+                  d=json.loads(cat(m))
+                  assert isinstance(d,dict) and d,m
+                  for node,value in d.items():
+                      if not isinstance(value,dict): continue
+                      required_fs=value.get('depends',{}).get('fs',{})
+                      missing_fs=[f for f in required_fs if f.startswith('/') and f not in paths]
+                      if missing_fs:
+                          print('Guarded optional menu hidden:',p,node,missing_fs)
+                          continue
+                      action=value.get('action',{})
+                      if action.get('type')=='view':
+                          vp='/www/luci-static/resources/view/'+action['path']+'.js'
+                          assert vp in paths,('view target missing',p,node,vp)
+                      for a in value.get('depends',{}).get('acl',[]):
+                          assert a in acl,('ACL missing',p,node,a)
+              for v in views: jscheck(v)
+              active=[service for service in services if any(re.fullmatch(r'/etc/rc.d/S\d+'+re.escape(service),x) for x in paths)]
+              rows.append(f"{p}\t{len(owned)}\t{len(menus)}\t{len(legacy)}\t{len(ownacl)}\t{len(views)}\t{','.join(services) or '-'}\t{','.join(active) or '-'}\tPASS")
+          report.write_text("Package\tFiles\tJSON menus\tLua controllers\tACL files\tJS syntax checked\tServices\tEnabled links\tResult\n"+'\n'.join(rows)+'\n')
+          print('All',len(rows),'package records, owned files, frontend menu targets, ACL references and JS syntax PASS')
+          CHECK_ALL_FILES
           root_bytes="$(stat -c %s "$rootfs")"
           test "$root_bytes" -gt 0
           test "$root_bytes" -le 2147483648
@@ -566,6 +703,8 @@ jobs:
           missing = sorted((builtin | required) - packages.keys())
           extra = sorted(addons & packages.keys())
           assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
+          assert 'daed' not in packages, "Archived daed must not be installed"
+          assert packages['dae']=='2026.12.10-r1' and packages['luci-app-daede']=='1.17.0-r1', "Wrong daede backend/frontend versions"
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           abi="$(awk '$1 == "kernel" { print $2 }' "$fw/IMAGE-PACKAGES.txt")"
@@ -578,15 +717,28 @@ jobs:
           while IFS= read -r -d '' pkg; do
             install -D -m 0644 "$pkg" "$out/same-build-apk/$pkg"
           done < <(find bin/packages bin/targets/qualcommax/ipq60xx/packages -type f \( -name '*.apk' -o -name 'packages.adb' \) -print0)
-          while IFS= read -r p; do
-            mapfile -d '' -t matches < <(find "$out/same-build-apk" -type f -name "$p-[0-9]*.apk" -print0)
-            test "${#matches[@]}" -eq 1 || { echo "::error::Expected one APK for $p, found ${#matches[@]}"; exit 1; }
+          # Verify every installed package has its exact same-build archive, not representative samples.
+          while read -r p v; do
+            mapfile -d '' -t matches < <(find "$out/same-build-apk" -type f -name "$p-$v.apk" -print0)
+            test "${#matches[@]}" -eq 1 || { echo "::error::Expected one exact APK for $p $v"; exit 1; }
             "$apk" --keys-dir "$dbroot/etc/apk/keys" --no-network verify "${matches[0]}"
             if [[ "$p" == kmod-* ]]; then
               "$apk" adbdump "${matches[0]}" > "$RUNNER_TEMP/apk-$p.adbdump"
               grep -F "kernel=$abi" "$RUNNER_TEMP/apk-$p.adbdump"
             fi
-          done < "$RUNNER_TEMP/ap-builtin.txt"
+            printf '%s\t%s\tPASS\n' "$p" "$v" >> "$fw/APK-INSTALLED-AUDIT.tsv"
+          done < "$fw/IMAGE-PACKAGES.txt"
+          # The existing APK database represents the successful image dependency resolution.
+          # Re-run selection of the complete exact installed package set in read-only simulation.
+          dep_root="$RUNNER_TEMP/dependency-check-root"
+          cp -a "$dbroot" "$dep_root"
+          : > "$dep_root/etc/apk/repositories"
+          if [ -d "$dep_root/etc/apk/repositories.d" ]; then
+            for f in "$dep_root"/etc/apk/repositories.d/*.list; do [ -f "$f" ] && : > "$f"; done
+          fi
+          mapfile -t constraints < <(awk '{print $1 "=" $2}' "$fw/IMAGE-PACKAGES.txt")
+          "$apk" --root "$dep_root" --arch aarch64_cortex-a53 --no-network add --simulate "${constraints[@]}" | tee "$fw/APK-DEPENDENCY-AUDIT.txt"
+          if grep -E '(^|\s)(Installing|Removing|Upgrading|Downgrading|Purging) ' "$fw/APK-DEPENDENCY-AUDIT.txt"; then exit 1; fi
           cp "$image" "$fw/"
           cp "$RUNNER_TEMP/ap-builtin.txt" "$fw/Built-in-config.txt"
           cp "$RUNNER_TEMP/ap-builtin.txt" "$out/same-build-apk/Requested-builtins.txt"
@@ -596,9 +748,9 @@ jobs:
             printf 'Build scripts: %s\nImmortalWrt: %s\nWorkflow: %s\nRun: %s\n' "$WOOD_REF" "$IMM_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
             printf 'FIT size: %s bytes; cap: %s bytes; remaining: %s bytes. LuCI: build by jrccp.\n' "$kernel_bytes" "$limit" "$((limit-kernel_bytes))"
             printf 'Kernel package ABI: %s. Only use this run'\''s kmods, never rolling snapshot kmods.\n' "$abi"
-            printf 'Native kernel BTF: %s. Detached BTF is not proof of Honk/DAE runtime compatibility; no such claim is made.\n' "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")"
+            printf 'Native kernel BTF: %s. Verified final kernel payload equals measured BTF/BPF kernel. Honk and daede with maintained dae backend are present; archived daed excluded. Runtime proxy compatibility needs hardware.\n' "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")"
             printf 'Full Wood AP packages embedded; default LAN 192.168.7.1. Rootfs: %s bytes (historical 2 GiB root partition check, hardware layout not independently remeasured).\n' "$root_bytes"
-            printf 'TTyd loopback QEMU smoke checked; actual WebSocket login/reconnect, statistics graphs, Wi-Fi/DAWN, USB/IP, IPTV and traffic require hardware testing. DAE/daed native BTF compatibility is not asserted.\n'
+            printf 'TTyd loopback QEMU smoke checked; actual WebSocket login/reconnect, statistics graphs, Wi-Fi/DAWN, USB/IP, IPTV and traffic require hardware testing. Native BTF verified at build time; no proxy runtime claims.\n'
           } > "$fw/BUILD-INFO.txt"
           cp "$fw/BUILD-INFO.txt" "$out/same-build-apk/"
           for collection in "$fw" "$out/same-build-apk"; do
@@ -608,7 +760,7 @@ jobs:
       - name: Upload audited candidate firmware to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-full-AP-candidate-not-hardware-tested
+          name: RE-SS-01-6.18.60-native-BTF-full-AP-candidate-not-hardware-tested
           path: candidate/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -616,7 +768,7 @@ jobs:
       - name: Upload independent signed same-build APK tree to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-full-AP-same-build-APK
+          name: RE-SS-01-6.18.60-native-BTF-full-AP-same-build-APK
           path: candidate/same-build-apk/
           if-no-files-found: error
           retention-days: 7
@@ -625,7 +777,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-full-AP-compile-logs
+          name: RE-SS-01-6.18.60-native-BTF-full-AP-compile-logs
           path: ${{ runner.temp }}/re-ss-01-ap-*.log
           if-no-files-found: ignore
           retention-days: 7
