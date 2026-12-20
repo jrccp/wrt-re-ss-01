@@ -1,4 +1,4 @@
-name: RE-SS-01 6.18.60 native BTF full AP gated (jrccp)
+name: RE-SS-01 6.18.67 LZMA native BTF full AP gated (jrccp)
 on:
   push:
     branches: [usbip-control-preflight]
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: re-ss-01-imm-6-18-60-ap-native-btf
+  group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
   cancel-in-progress: false
 jobs:
   candidate:
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 350
     env:
       MODEL: jdcloud_ipq60xx_immwrt
-      IMM_REF: b947ebeb6e501bc6fce2a0e05407bc836b573bcf
+      IMM_REF: 4eb6bce362234263724705f2a3461b3cc3f3d4f9
       WOOD_REF: c84643339400e4a157e42829afee5919cc69be7f
       ADD_CONFIG_FRAGMENTS: ap_wood,honk
       REMOVE_CONFIG_FRAGMENTS: proxy,docker_deps
@@ -107,11 +107,34 @@ jobs:
           while read -r kind feed uri; do
             test "$(git -C "feeds/$feed" rev-parse HEAD)" = "${uri##*^}"
           done < "$AP_FEEDS_LOCK"
-          grep -Fx 'LINUX_VERSION-6.18 = .60' target/linux/generic/kernel-6.18
+          grep -Fx 'LINUX_VERSION-6.18 = .67' target/linux/generic/kernel-6.18
           awk '$0=="define Device/jdcloud_re-ss-01"{p=1} p{print} p&&$0=="endef"{exit}' target/linux/qualcommax/image/ipq60xx.mk > "$RUNNER_TEMP/board.txt"
           grep -F 'Device/EmmcImage' "$RUNNER_TEMP/board.txt"
           grep -F 'config@cp03-c2' "$RUNNER_TEMP/board.txt"
           grep -F '6144k' "$RUNNER_TEMP/board.txt"
+          # The installed RE-SS-01 U-Boot in both APPSBL slots reports 3e89586.
+          # Exact author defconfig enables CONFIG_LZMA=y/CONFIG_FIT=y and bootm handles IH_COMP_LZMA.
+          # Use only upstream existing LZMA format for this profile; no partition or bootloader change.
+          python3 - <<'RE_SS_01_LZMA'
+          from pathlib import Path
+          import re
+          p=Path('target/linux/qualcommax/image/ipq60xx.mk')
+          t=p.read_text()
+          expression=r'(?m)^define Device/jdcloud_re-ss-01\n[\s\S]*?^endef$'
+          m=list(re.finditer(expression,t))
+          assert len(m)==1, "expected exactly one RE-SS-01 profile"
+          a=m[0].group()
+          assert a.count('$(call Device/FitImage)')==1
+          assert '$(call Device/EmmcImage)' in a and 'KERNEL_SIZE := 6144k' in a and 'DEVICE_DTS_CONFIG := config@cp03-c2' in a
+          fmt=Path('target/linux/qualcommax/image/Makefile').read_text()
+          assert 'KERNEL = kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(DEVICE_DTS).dtb' in fmt
+          b=a.replace('$(call Device/FitImage)','$(call Device/FitImageLzma)')
+          p.write_text(t[:m[0].start()]+b+t[m[0].end():])
+          RE_SS_01_LZMA
+          awk '$0=="define Device/jdcloud_re-ss-01"{p=1} p{print} p&&$0=="endef"{exit}' target/linux/qualcommax/image/ipq60xx.mk > "$RUNNER_TEMP/board.txt"
+          grep -F 'Device/FitImageLzma' "$RUNNER_TEMP/board.txt"
+          grep -F '6144k' "$RUNNER_TEMP/board.txt"
+          grep -F 'config@cp03-c2' "$RUNNER_TEMP/board.txt"
           usb_app=package/usbip-control
           test ! -e "$usb_app"
           cp -a "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control" "$usb_app"
@@ -380,7 +403,7 @@ jobs:
           for p in $builtin; do check_config "CONFIG_PACKAGE_$p=y"; done
           for p in $separate; do check_config "CONFIG_PACKAGE_$p=m"; done
           test "$missing_config" = 0
-      - name: Measure the original-format RE-SS-01 FIT without building a firmware image
+      - name: Measure LZMA native BTF FIT with 6 MiB physical-slot gate
         working-directory: upstream/action_build
         shell: bash
         run: |
@@ -390,7 +413,7 @@ jobs:
           make -j"$(nproc)" target/linux/compile
           make -j"$(nproc)" target/linux/dtb
           shopt -s nullglob
-          ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.60)
+          ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.67)
           test "${#ks[@]}" -eq 1
           k="$(realpath "${ks[0]}")"
           for key in CC_OPTIMIZE_FOR_SIZE DEBUG_INFO_BTF BPF_EVENTS KPROBES CGROUP_BPF XDP_SOCKETS BPF_SYSCALL; do
@@ -408,12 +431,23 @@ jobs:
           test -s "$image"
           sha256sum "$image" | awk '{print $1}' > "$RUNNER_TEMP/preflight-kernel-sha256"
           cp "$image" "$result/Image"
+          test "$(stat -c %s "$image")" -lt $((0x44000000 - 0x41000000))
           staging_dir/host/bin/libdeflate-gzip -f -12 -k -S .gz "$result/Image"
-          scripts/mkits.sh -D jdcloud_re-ss-01 -o "$result/diagnostic.its" -k "$result/Image.gz" -C gzip -d "$dtb" -a 0x41000000 -e 0x41000000 -c config@cp03-c2 -A arm64 -v 6.18.60
+          staging_dir/host/bin/lzma e "$result/Image" -lc1 -lp2 -pb2 "$result/Image.lzma"
+          python3 - "$result/Image" "$result/Image.lzma" <<'VERIFY_LZMA'
+          import hashlib,lzma,sys
+          from pathlib import Path
+          before=Path(sys.argv[1]).read_bytes()
+          after=lzma.decompress(Path(sys.argv[2]).read_bytes(),format=lzma.FORMAT_ALONE)
+          assert before==after, "LZMA roundtrip different from raw kernel"
+          print("LZMA raw kernel roundtrip SHA256",hashlib.sha256(after).hexdigest())
+          VERIFY_LZMA
+          printf 'Gzip payload bytes=%s; LZMA payload bytes=%s; raw bytes=%s\n' "$(stat -c %s "$result/Image.gz")" "$(stat -c %s "$result/Image.lzma")" "$(stat -c %s "$result/Image")" | tee "$RUNNER_TEMP/re-ss-01-ap-size.log"
+          scripts/mkits.sh -D jdcloud_re-ss-01 -o "$result/diagnostic.its" -k "$result/Image.lzma" -C lzma -d "$dtb" -a 0x41000000 -e 0x41000000 -c config@cp03-c2 -A arm64 -v 6.18.67
           staging_dir/host/bin/mkimage -f "$result/diagnostic.its" "$result/diagnostic.itb"
           n="$(stat -c %s "$result/diagnostic.itb")"
           limit=6291456
-          printf 'Kernel-only RE-SS-01 FIT: %s bytes; limit: %s; headroom: %s. No sysupgrade or firmware artifact produced.\n' "$n" "$limit" "$((limit-n))"
+          printf 'Kernel-only RE-SS-01 LZMA FIT: %s bytes; limit: %s; headroom: %s. No sysupgrade or firmware artifact produced yet.\n' "$n" "$limit" "$((limit-n))" | tee -a "$RUNNER_TEMP/re-ss-01-ap-size.log"
           test "$n" -gt 0
           test "$n" -le "$limit"
 
@@ -454,12 +488,18 @@ jobs:
           test "$kernel_bytes" -le "$limit"
           staging_dir/host/bin/mkimage -l "$fit" > "$fw/FIT.txt"
           grep -F 'config@cp03-c2' "$fw/FIT.txt"
-          grep -Ei 'Compression:.*gzip' "$fw/FIT.txt"
+          grep -Ei 'Compression:.*lzma' "$fw/FIT.txt"
           grep -Ei 'Load Address:.*0x41000000' "$fw/FIT.txt"
           grep -Ei 'Entry Point:.*0x41000000' "$fw/FIT.txt"
           # Prove the kernel payload in the actual upgrade image is the native-BTF kernel measured earlier.
-          dumpimage -T flat_dt -p 0 -o "$RUNNER_TEMP/image-kernel.gz" "$fit"
-          gzip -dc "$RUNNER_TEMP/image-kernel.gz" | sha256sum | awk '{print $1}' > "$fw/KERNEL-RAW-SHA256.txt"
+          dumpimage -T flat_dt -p 0 -o "$RUNNER_TEMP/image-kernel.lzma" "$fit"
+          python3 - "$RUNNER_TEMP/image-kernel.lzma" "$fw/KERNEL-RAW-SHA256.txt" <<'VERIFY_FINAL_LZMA'
+          import hashlib,lzma,sys
+          from pathlib import Path
+          body=lzma.decompress(Path(sys.argv[1]).read_bytes(),format=lzma.FORMAT_ALONE)
+          assert 0 < len(body) < 0x44000000-0x41000000
+          Path(sys.argv[2]).write_text(hashlib.sha256(body).hexdigest()+"\n")
+          VERIFY_FINAL_LZMA
           cmp "$RUNNER_TEMP/preflight-kernel-sha256" "$fw/KERNEL-RAW-SHA256.txt"
           test "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")" = present
           cp "$RUNNER_TEMP/native-btf-config.txt" "$fw/NATIVE-BTF-CONFIG.txt"
@@ -709,7 +749,7 @@ jobs:
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           abi="$(awk '$1 == "kernel" { print $2 }' "$fw/IMAGE-PACKAGES.txt")"
           test -n "$abi"
-          if ! [[ "$abi" =~ ^6\.18\.60~[[:xdigit:]]+-r[0-9]+$ ]]; then
+          if ! [[ "$abi" =~ ^6\.18\.67~[[:xdigit:]]+-r[0-9]+$ ]]; then
             echo "::error::Unrecognized kernel package ABI: $abi"
             exit 1
           fi
@@ -746,12 +786,13 @@ jobs:
           {
             printf 'RE-SS-01 eMMC only. Offline audited candidate, not hardware tested. Do not flash until recovery and compatibility are verified.\n'
             printf 'Build scripts: %s\nImmortalWrt: %s\nWorkflow: %s\nRun: %s\n' "$WOOD_REF" "$IMM_REF" "$GITHUB_SHA" "$GITHUB_RUN_ID"
-            printf 'FIT size: %s bytes; cap: %s bytes; remaining: %s bytes. LuCI: build by jrccp.\n' "$kernel_bytes" "$limit" "$((limit-kernel_bytes))"
+            printf 'LZMA FIT size: %s bytes; physical cap: %s bytes; remaining: %s bytes. LuCI: build by jrccp.\n' "$kernel_bytes" "$limit" "$((limit-kernel_bytes))"
             printf 'Kernel package ABI: %s. Only use this run'\''s kmods, never rolling snapshot kmods.\n' "$abi"
             printf 'Native kernel BTF: %s. Verified final kernel payload equals measured BTF/BPF kernel. Honk and daede with maintained dae backend are present; archived daed excluded. Runtime proxy compatibility needs hardware.\n' "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")"
             printf 'Full Wood AP packages embedded; default LAN 192.168.7.1. Rootfs: %s bytes (historical 2 GiB root partition check, hardware layout not independently remeasured).\n' "$root_bytes"
             printf 'TTyd loopback QEMU smoke checked; actual WebSocket login/reconnect, statistics graphs, Wi-Fi/DAWN, USB/IP, IPTV and traffic require hardware testing. Native BTF verified at build time; no proxy runtime claims.\n'
           } > "$fw/BUILD-INFO.txt"
+          printf '%s\n' '231 real U-Boot 2016.01-3e89586; matching RE-SS-01 source config CONFIG_LZMA=y, FIT enabled; real device has both HLOS slots 6291456 bytes. No GPT or bootloader change. No real LZMA boot test performed; verify recovery before user-directed test. Source: https://github.com/chenxin527/uboot-qsdk12.5-build/blob/3e89586a2e63f5d08d0711416e2e2d63a0e24d26/u-boot-2016/configs/ipq6018_jdcloud_re_ss_01_defconfig' > "$fw/BOOT-COMPATIBILITY.txt"
           cp "$fw/BUILD-INFO.txt" "$out/same-build-apk/"
           for collection in "$fw" "$out/same-build-apk"; do
             ( cd "$collection"; find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum --quiet -c SHA256SUMS )
@@ -760,7 +801,7 @@ jobs:
       - name: Upload audited candidate firmware to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-native-BTF-full-AP-candidate-not-hardware-tested
+          name: RE-SS-01-6.18.67-LZMA-native-BTF-full-AP-candidate-not-hardware-tested
           path: candidate/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -768,7 +809,7 @@ jobs:
       - name: Upload independent signed same-build APK tree to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-native-BTF-full-AP-same-build-APK
+          name: RE-SS-01-6.18.67-LZMA-native-BTF-full-AP-same-build-APK
           path: candidate/same-build-apk/
           if-no-files-found: error
           retention-days: 7
@@ -777,7 +818,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-native-BTF-full-AP-compile-logs
+          name: RE-SS-01-6.18.67-LZMA-native-BTF-full-AP-compile-logs
           path: ${{ runner.temp }}/re-ss-01-ap-*.log
           if-no-files-found: ignore
           retention-days: 7
