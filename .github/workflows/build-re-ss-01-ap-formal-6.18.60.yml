@@ -1,4 +1,4 @@
-name: RE-SS-01 6.18.60 formal AP candidate (jrccp)
+name: RE-SS-01 6.18.60 Wood full AP candidate (jrccp)
 on:
   push:
     branches: [usbip-control-preflight]
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: re-ss-01-imm-6-18-60-ap
+  group: re-ss-01-imm-6-18-60-ap-full
   cancel-in-progress: false
 jobs:
   candidate:
@@ -50,7 +50,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
           docker system prune -af || true
           sudo bash wrt_core/ci/setup_ci_environment.sh
-          sudo apt-get install -y clang llvm squashfs-tools
+          sudo apt-get install -y clang llvm squashfs-tools qemu-user
           /usr/bin/clang --target=bpfel -x c -c -o "$RUNNER_TEMP/clang-bpf-check.o" /dev/null
           /usr/bin/llvm-strip --version >/dev/null
       - name: Prepare ImmortalWrt and verify device and packages
@@ -60,6 +60,7 @@ jobs:
           set -E
           trap 'rc=$?; echo "::error::Preflight line ${LINENO}: ${BASH_COMMAND} (exit ${rc})"; exit "$rc"' ERR
           test "$(git rev-parse HEAD)" = "$WOOD_REF"
+          grep -Fx 'LAN_ADDR="192.168.7.1"' wrt_core/update.sh
           branding=wrt_core/modules/luci_fixes.sh
           test "$(grep -c 'build by ZqinKing' "$branding")" = 1
           sed -i 's/build by ZqinKing/build by jrccp/' "$branding"
@@ -214,17 +215,79 @@ jobs:
           APK_BOOT_HOOK
           chmod 0755 "$new_hook"
           sh -n "$new_hook"
+          # Keep Wood's original RE-SS-01 per-device default package (including CUPS).
           grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
-          sed -i -E '/^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=/s/[[:space:]]+luci-app-cupsd([[:space:]"])/\1/' .config
-          if grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config; then
-            echo '::error::CUPS LuCI remains in the board default packages'
-            exit 1
-          fi
-          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring'
-          separate='luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite'
-          for p in $builtin $separate printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn; do sed -i "/^CONFIG_PACKAGE_${p}=/d; /^# CONFIG_PACKAGE_${p} is not set$/d" .config; done
+          # The user wants a full image, not a split userland package plan.
+          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue'
+          separate=''
+          for p in $builtin; do sed -i "/^CONFIG_PACKAGE_${p}=/d; /^# CONFIG_PACKAGE_${p} is not set$/d" .config; done
           for p in $builtin; do printf 'CONFIG_PACKAGE_%s=y\n' "$p" >> .config; done
-          for p in $separate printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn; do printf 'CONFIG_PACKAGE_%s=m\n' "$p" >> .config; done
+
+          # TTYD: locked packages feed already carries the libwebsockets 5.1 event-loop fix.
+          grep -Fx 'PKG_VERSION:=1.7.7' feeds/packages/utils/ttyd/Makefile
+          grep -Fx 'PKG_RELEASE:=2' feeds/packages/utils/ttyd/Makefile
+          grep -F 'uv_run(server->loop, UV_RUN_DEFAULT);' feeds/packages/utils/ttyd/patches/110-run-libuv-loop-directly.patch
+          grep -F "option interface '@lan'" feeds/packages/utils/ttyd/files/ttyd.config
+          grep -F "option command '/bin/login'" feeds/packages/utils/ttyd/files/ttyd.config
+          # Keep LAN-only resolution fail-closed when the LAN device is not ready.
+          python3 - <<'TTYD_LAN_GUARD'
+          from pathlib import Path
+          p=Path('feeds/packages/utils/ttyd/files/ttyd.init')
+          s=p.read_text()
+          a='network_get_device device "${interface:1}"'
+          b='\t\t)\n\t}'
+          assert s.count(a)==1 and s.count(b)==1
+          s=s.replace(a,a+' || exit 1').replace(b,'\t\t) || return 1\n\t\t[ -n "$interface" ] || return 1\n\t}')
+          p.write_text(s)
+          TTYD_LAN_GUARD
+          bash -n feeds/packages/utils/ttyd/files/ttyd.init
+
+          # One-click on-demand statistics: modify only the shipped factory config.
+          python3 - <<'STATS_FACTORY'
+          from pathlib import Path
+          import re
+          p=Path('feeds/luci/applications/luci-app-statistics/root/etc/config/luci_statistics')
+          s=p.read_text()
+          settings={
+              'collectd_rrdtool':{'enable':'1','DataDir':'/tmp/rrd','backup':'0'},
+              'collectd_cpu':{'enable':'1'},
+              'collectd_memory':{'enable':'1'},
+              'collectd_load':{'enable':'1'},
+              'collectd_interface':{'enable':'1','Interfaces':'wan lan1 lan2 lan3 br-lan','IgnoreSelected':'0'},
+              'collectd_iwinfo':{'enable':'0'},
+              'collectd_network':{'enable':'0'},
+              'collectd':{'Interval':'30'},
+          }
+          for sec,options in settings.items():
+              pattern=rf"(?m)^config statistics '{re.escape(sec)}'\n(?:(?!^config ).*\n)*"
+              m=re.search(pattern,s)
+              assert m, sec
+              body=m.group()
+              for key,value in options.items():
+                  body,n=re.subn(rf"(?m)^\s*option {key} '[^']*'$",lambda _:f"\toption {key} '{value}'",body)
+                  assert n==1,(sec,key,n)
+              s=s[:m.start()]+body+s[m.end():]
+          p.write_text(s)
+          # Preserve package conffile behavior; no migration of user's existing statistics settings.
+          STATS_FACTORY
+          # Both global rootfs and per-device rootfs paths must omit automatic links.
+          python3 - <<'DISABLE_AT_IMAGE_BUILD'
+          from pathlib import Path
+          for path,count in [('package/Makefile',2),('include/image.mk',1)]:
+              p=Path(path)
+              s=p.read_text()
+              a=',$(TOPDIR)/files)'
+              # Only modify the exact prepare_rootfs call(s), not any other Makefile line.
+              lines=s.splitlines(keepends=True)
+              n=0
+              for i,line in enumerate(lines):
+                  if '$(call prepare_rootfs,' in line and a in line:
+                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd samba4 wsdd2)')
+                      n+=1
+              assert n==count,(path,n)
+              p.write_text(''.join(lines))
+          DISABLE_AT_IMAGE_BUILD
+
           for key in IMAGEOPT VERSIONOPT VERSION_REPO SIGN_EACH_PACKAGE; do sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config; done
           printf 'CONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\nCONFIG_SIGN_EACH_PACKAGE=y\nCONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
           PATH="/usr/bin:$PATH" make defconfig
@@ -243,7 +306,7 @@ jobs:
           check_config 'CONFIG_USE_APK=y'
           check_config 'CONFIG_SIGN_EACH_PACKAGE=y'
           printf '%s\n' $builtin > "$RUNNER_TEMP/ap-builtin.txt"
-          printf '%s\n' $separate > "$RUNNER_TEMP/ap-separate.txt"
+          : > "$RUNNER_TEMP/ap-separate.txt"
           check_config 'CONFIG_TARGET_MULTI_PROFILE=y'
           check_config 'CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y'
           mapfile -t selected_profiles < <(grep -E '^CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_[^=]+=y$' .config)
@@ -353,7 +416,102 @@ jobs:
           if grep -E '^[[:space:]]*[^#].*(/kmods/|/targets/)' "$fw/REPOSITORIES.txt"; then exit 1; fi
           unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
           grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|ttyd|collectd))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          # Verify links from an unambiguous path-only listing (verbose listings contain link targets).
+          unsquashfs -ll "$rootfs" > "$RUNNER_TEMP/full-root-links.txt"
+          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
+          grep -E 'squashfs-root/etc/rc.d/S[0-9]+ttyd( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
+          unsquashfs -cat "$rootfs" bin/config_generate > "$RUNNER_TEMP/config_generate"
+          grep -F '192.168.7.1' "$RUNNER_TEMP/config_generate"
+          unsquashfs -cat "$rootfs" etc/config/lucky > "$RUNNER_TEMP/lucky-default"
+          test -s "$RUNNER_TEMP/lucky-default"
+          unsquashfs -cat "$rootfs" etc/config/ttyd > "$RUNNER_TEMP/ttyd-default"
+          grep -F "option interface '@lan'" "$RUNNER_TEMP/ttyd-default"
+          grep -F "option command '/bin/login'" "$RUNNER_TEMP/ttyd-default"
+          unsquashfs -cat "$rootfs" etc/init.d/ttyd > "$RUNNER_TEMP/ttyd-init"
+          grep -F 'network_get_device device "${interface:1}" || exit 1' "$RUNNER_TEMP/ttyd-init"
+          grep -F '[ -n "$interface" ] || return 1' "$RUNNER_TEMP/ttyd-init"
+          unsquashfs -cat "$rootfs" etc/config/luci_statistics > "$fw/STATISTICS-DEFAULT.txt"
+          unsquashfs -cat "$rootfs" etc/init.d/luci_statistics > "$RUNNER_TEMP/stat-init"
+          grep -F '/usr/libexec/stat-genconfig > /var/etc/collectd.conf' "$RUNNER_TEMP/stat-init"
+          grep -F '/etc/init.d/collectd start' "$RUNNER_TEMP/stat-init"
+          python3 - "$fw/STATISTICS-DEFAULT.txt" <<'CHECK_STATS'
+          import re, sys
+          from pathlib import Path
+          s=Path(sys.argv[1]).read_text()
+          expected={
+            'collectd_rrdtool':{'enable':'1','DataDir':'/tmp/rrd','backup':'0'},
+            'collectd_cpu':{'enable':'1'},'collectd_memory':{'enable':'1'},
+            'collectd_load':{'enable':'1'},
+            'collectd_interface':{'enable':'1','Interfaces':'wan lan1 lan2 lan3 br-lan','IgnoreSelected':'0'},
+            'collectd_iwinfo':{'enable':'0'},'collectd_network':{'enable':'0'},
+            'collectd':{'Interval':'30'},
+          }
+          for sec,opts in expected.items():
+              m=re.search(rf"(?m)^config statistics '{re.escape(sec)}'\n(?:(?!^config ).*\n)*",s)
+              assert m, sec
+              actual=dict(re.findall(r"(?m)^\s*option (\w+) '([^']*)'$",m.group()))
+              assert all(actual.get(k)==v for k,v in opts.items()),(sec,actual)
+          CHECK_STATS
+          for mod in cpu memory load interface rrdtool; do
+            grep -E "squashfs-root/usr/lib/collectd/${mod}\.so$" "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          done
+          grep -F 'squashfs-root/usr/libexec/stat-genconfig' "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          # Execute the actual ARM ttyd from the image via QEMU on loopback only.
+          # This reproduces the old immediate-exit symptom without exposing a shell or touching a router.
+          ttroot="$RUNNER_TEMP/ttyd-smoke-root"
+          unsquashfs -no-xattrs -d "$ttroot" "$rootfs" usr/bin/ttyd lib usr/lib
+          port="$(python3 - <<'FREE_PORT'
+          import socket
+          with socket.socket() as s:
+              s.bind(('127.0.0.1',0))
+              print(s.getsockname()[1])
+          FREE_PORT
+          )"
+          qemu-aarch64 -L "$ttroot" "$ttroot/usr/bin/ttyd" -i 127.0.0.1 -p "$port" /bin/true > "$RUNNER_TEMP/re-ss-01-ap-ttyd-smoke.log" 2>&1 &
+          tty_pid=$!
+          cleanup_tty() { kill "$tty_pid" 2>/dev/null || true; wait "$tty_pid" 2>/dev/null || true; }
+          trap cleanup_tty EXIT
+          ok=0
+          for attempt in $(seq 1 20); do
+            kill -0 "$tty_pid" || { cat "$RUNNER_TEMP/re-ss-01-ap-ttyd-smoke.log"; exit 1; }
+            if curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:$port/" -o "$RUNNER_TEMP/ttyd-smoke.html"; then ok=1; break; fi
+            sleep 1
+          done
+          test "$ok" = 1
+          test -s "$RUNNER_TEMP/ttyd-smoke.html"
+          sleep 3
+          kill -0 "$tty_pid"
+          curl --noproxy '*' -fsS --max-time 3 "http://127.0.0.1:$port/" -o /dev/null
+          python3 - "$port" <<'CHECK_TTYD_WS'
+          import base64, os, socket, sys, time
+          port=int(sys.argv[1])
+          # Anonymous loopback fixture only. No login, credentials, or interactive shell.
+          for _ in range(2):
+              key=base64.b64encode(os.urandom(16)).decode()
+              request=(f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                       "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                       f"Sec-WebSocket-Key: {key}\r\n"
+                       "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: tty\r\n"
+                       f"Origin: http://127.0.0.1:{port}\r\n\r\n")
+              with socket.create_connection(('127.0.0.1',port),timeout=3) as c:
+                  c.sendall(request.encode())
+                  response=b''
+                  while b'\r\n\r\n' not in response and len(response)<65536:
+                      b=c.recv(4096)
+                      if not b: break
+                      response+=b
+                  assert b' 101 ' in response.split(b'\r\n',1)[0],response[:250]
+              time.sleep(1)
+          CHECK_TTYD_WS
+          kill -0 "$tty_pid"
+          cleanup_tty
+          trap - EXIT
+          printf '%s\n' 'ARM ttyd QEMU loopback: two HTTP requests and two WebSocket upgrade/reconnect attempts passed; actual LuCI user login still needs hardware.' > "$fw/TTYD-SMOKE.txt"
+          root_bytes="$(stat -c %s "$rootfs")"
+          test "$root_bytes" -gt 0
+          test "$root_bytes" -le 2147483648
+          printf '%s\n' "$root_bytes" > "$fw/ROOTFS-BYTES.txt"
           legacy='/etc/uci-defaults/993_clear_remote_feeds.sh'
           if grep -Fq -- "$legacy" "$RUNNER_TEMP/re-ss-01-root-files.txt"; then
             echo '::error::Legacy APK feed clear hook still in image'
@@ -409,6 +567,7 @@ jobs:
           extra = sorted(addons & packages.keys())
           assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
           CHECK_PACKAGES
+          grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           abi="$(awk '$1 == "kernel" { print $2 }' "$fw/IMAGE-PACKAGES.txt")"
           test -n "$abi"
           if ! [[ "$abi" =~ ^6\.18\.60~[[:xdigit:]]+-r[0-9]+$ ]]; then
@@ -427,10 +586,10 @@ jobs:
               "$apk" adbdump "${matches[0]}" > "$RUNNER_TEMP/apk-$p.adbdump"
               grep -F "kernel=$abi" "$RUNNER_TEMP/apk-$p.adbdump"
             fi
-          done < "$RUNNER_TEMP/ap-separate.txt"
+          done < "$RUNNER_TEMP/ap-builtin.txt"
           cp "$image" "$fw/"
           cp "$RUNNER_TEMP/ap-builtin.txt" "$fw/Built-in-config.txt"
-          cp "$RUNNER_TEMP/ap-separate.txt" "$out/same-build-apk/Requested-addons.txt"
+          cp "$RUNNER_TEMP/ap-builtin.txt" "$out/same-build-apk/Requested-builtins.txt"
           cp "$RUNNER_TEMP/ap-feeds.conf" "$fw/FEEDS.lock"
           {
             printf 'RE-SS-01 eMMC only. Offline audited candidate, not hardware tested. Do not flash until recovery and compatibility are verified.\n'
@@ -438,7 +597,8 @@ jobs:
             printf 'FIT size: %s bytes; cap: %s bytes; remaining: %s bytes. LuCI: build by jrccp.\n' "$kernel_bytes" "$limit" "$((limit-kernel_bytes))"
             printf 'Kernel package ABI: %s. Only use this run'\''s kmods, never rolling snapshot kmods.\n' "$abi"
             printf 'Native kernel BTF: %s. Detached BTF is not proof of Honk/DAE runtime compatibility; no such claim is made.\n' "$(cat "$RUNNER_TEMP/re-ss-01-native-btf")"
-            printf 'Optional services not in rootfs must be individually verified on device before enabling; no real Wi-Fi, USB/IP, IPTV, ttyd, statistics or traffic testing was conducted.\n'
+            printf 'Full Wood AP packages embedded; default LAN 192.168.7.1. Rootfs: %s bytes (historical 2 GiB root partition check, hardware layout not independently remeasured).\n' "$root_bytes"
+            printf 'TTyd loopback QEMU smoke checked; actual WebSocket login/reconnect, statistics graphs, Wi-Fi/DAWN, USB/IP, IPTV and traffic require hardware testing. DAE/daed native BTF compatibility is not asserted.\n'
           } > "$fw/BUILD-INFO.txt"
           cp "$fw/BUILD-INFO.txt" "$out/same-build-apk/"
           for collection in "$fw" "$out/same-build-apk"; do
@@ -448,7 +608,7 @@ jobs:
       - name: Upload audited candidate firmware to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-AP-candidate-not-hardware-tested
+          name: RE-SS-01-6.18.60-full-AP-candidate-not-hardware-tested
           path: candidate/firmware/
           if-no-files-found: error
           retention-days: 7
@@ -456,7 +616,7 @@ jobs:
       - name: Upload independent signed same-build APK tree to Actions only
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-AP-same-build-APK
+          name: RE-SS-01-6.18.60-full-AP-same-build-APK
           path: candidate/same-build-apk/
           if-no-files-found: error
           retention-days: 7
@@ -465,7 +625,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-6.18.60-AP-compile-logs
+          name: RE-SS-01-6.18.60-full-AP-compile-logs
           path: ${{ runner.temp }}/re-ss-01-ap-*.log
           if-no-files-found: ignore
           retention-days: 7
