@@ -157,7 +157,10 @@ jobs:
           test -s "$usb_app/root/usr/share/luci/menu.d/luci-app-usbip-control.json"
           rm -f tmp/info/.scan-packageinfo.stamp
           grep -q '^START=80$' feeds/packages/net/usbip/files/usbipd.init
-          ! grep -q '^boot()' feeds/packages/net/usbip/files/usbipd.init
+          if grep -q '^boot()' feeds/packages/net/usbip/files/usbipd.init; then
+            echo '::error::USB/IP service boot function was not removed'
+            exit 1
+          fi
           printf '\n# Start only after the LuCI firewall guard is live.\nboot() { return 0; }\n' >> feeds/packages/net/usbip/files/usbipd.init
           grep -q 'config server' feeds/packages/net/usbip/files/usbipd.conf
           printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > feeds/packages/net/usbip/files/usbipd.conf
@@ -177,9 +180,38 @@ jobs:
             test -s "$RUNNER_TEMP/apk-$feed.adb"
             printf '%s\n' "$url" >> "$source_list"
           done
+          # The Wood overlay wipes every remote feed on first boot. Replace that exact hook
+          # with a targeted repair of the firmware-owned distfeeds list; never touch custom lists.
+          old_hook=files/etc/uci-defaults/993_clear_remote_feeds.sh
+          test -f "$old_hook"
+          grep -Fq '/etc/apk/repositories.d/' "$old_hook"
+          install -D -m 0644 "$source_list" files/usr/share/jrccp-ap/distfeeds.list
+          rm -- "$old_hook"
+          new_hook=files/etc/uci-defaults/995-jrccp-ap-repositories
+          cat > "$new_hook" <<'APK_BOOT_HOOK'
+          #!/bin/sh
+          set -eu
+          root="${1:-}"
+          seed="$root/usr/share/jrccp-ap/distfeeds.list"
+          dir="$root/etc/apk/repositories.d"
+          dest="$dir/distfeeds.list"
+          test -s "$seed"
+          mkdir -p "$dir"
+          if cmp -s "$seed" "$dest"; then exit 0; fi
+          tmp="$(mktemp "$dir/.jrccp-distfeeds.XXXXXX")"
+          trap 'rm -f "$tmp"' EXIT
+          cp "$seed" "$tmp"
+          chmod 0644 "$tmp"
+          mv -f "$tmp" "$dest"
+          APK_BOOT_HOOK
+          chmod 0755 "$new_hook"
+          sh -n "$new_hook"
           grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
           sed -i -E '/^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=/s/[[:space:]]+luci-app-cupsd([[:space:]"])/\1/' .config
-          ! grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config
+          if grep -Eq '^CONFIG_TARGET_DEVICE_PACKAGES_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=.*luci-app-cupsd' .config; then
+            echo '::error::CUPS LuCI remains in the board default packages'
+            exit 1
+          fi
           builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring'
           separate='luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite'
           for p in $builtin $separate printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn; do sed -i "/^CONFIG_PACKAGE_${p}=/d; /^# CONFIG_PACKAGE_${p} is not set$/d" .config; done
@@ -252,7 +284,8 @@ jobs:
           n="$(stat -c %s "$result/diagnostic.itb")"
           limit=6291456
           printf 'Kernel-only RE-SS-01 FIT: %s bytes; limit: %s; headroom: %s. No sysupgrade or firmware artifact produced.\n' "$n" "$limit" "$((limit-n))"
-          test "$n" -gt 0 && test "$n" -le "$limit"
+          test "$n" -gt 0
+          test "$n" -le "$limit"
 
       - name: Compile full AP firmware and same-build packages
         working-directory: upstream/action_build
@@ -287,7 +320,8 @@ jobs:
           tar -xOf "$image" "$image_dir/kernel" > "$fit"
           kernel_bytes="$(stat -c %s "$fit")"
           limit=6291456
-          test "$kernel_bytes" -gt 0 && test "$kernel_bytes" -le "$limit"
+          test "$kernel_bytes" -gt 0
+          test "$kernel_bytes" -le "$limit"
           staging_dir/host/bin/mkimage -l "$fit" > "$fw/FIT.txt"
           grep -F 'config@cp03-c2' "$fw/FIT.txt"
           grep -Ei 'Compression:.*gzip' "$fw/FIT.txt"
@@ -312,6 +346,37 @@ jobs:
           unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
           grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
           if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|ttyd|collectd))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          legacy='/etc/uci-defaults/993_clear_remote_feeds.sh'
+          if grep -Fq -- "$legacy" "$RUNNER_TEMP/re-ss-01-root-files.txt"; then
+            echo '::error::Legacy APK feed clear hook still in image'
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "::error::Cannot check image for legacy APK feed clear hook (grep $status)"
+              exit "$status"
+            fi
+          fi
+          boot="$RUNNER_TEMP/re-ss-01-ap-boot-fixture"
+          mkdir -p "$boot/usr/share/jrccp-ap" "$boot/etc/apk/repositories.d"
+          unsquashfs -cat "$rootfs" usr/share/jrccp-ap/distfeeds.list > "$boot/usr/share/jrccp-ap/distfeeds.list"
+          unsquashfs -cat "$rootfs" etc/uci-defaults/995-jrccp-ap-repositories > "$boot/995-jrccp-ap-repositories"
+          cmp "$fw/REPOSITORIES.txt" "$boot/usr/share/jrccp-ap/distfeeds.list"
+          # Check image boot-hook behavior for fresh, empty, stale and already-correct cases.
+          boot_dest="$boot/etc/apk/repositories.d/distfeeds.list"
+          printf '%s\n' '# preserved custom file' > "$boot/etc/apk/repositories.d/local.list"
+          for state in missing empty stale current; do
+            case "$state" in
+              missing) rm -f -- "$boot_dest" ;;
+              empty) : > "$boot_dest" ;;
+              stale) printf '%s\n' '# stale migrated list' > "$boot_dest" ;;
+              current) cp "$fw/REPOSITORIES.txt" "$boot_dest" ;;
+            esac
+            sh "$boot/995-jrccp-ap-repositories" "$boot"
+            cmp "$fw/REPOSITORIES.txt" "$boot_dest"
+            grep -Fx '# preserved custom file' "$boot/etc/apk/repositories.d/local.list"
+          done
+          echo 'Extracted image first-boot feed hook passed all four filesystem fixtures.'
           dbroot="$RUNNER_TEMP/re-ss-01-apk-root"
           # APK 3.0.5 opens etc/apk/world before lib/apk/db/installed.
           unsquashfs -no-xattrs -d "$dbroot" "$rootfs" etc/apk lib/apk/db
