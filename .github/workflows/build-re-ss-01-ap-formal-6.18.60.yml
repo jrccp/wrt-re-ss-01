@@ -182,11 +182,19 @@ jobs:
           done
           # The Wood overlay wipes every remote feed on first boot. Replace that exact hook
           # with a targeted repair of the firmware-owned distfeeds list; never touch custom lists.
-          old_hook=files/etc/uci-defaults/993_clear_remote_feeds.sh
+          # Wood installs this script into base-files, not the image overlay.
+          old_hook=package/base-files/files/etc/uci-defaults/993_clear_remote_feeds.sh
+          wood_hook=../wrt_core/files/uci-defaults/993_clear_remote_feeds.sh
           test -f "$old_hook"
+          cmp "$wood_hook" "$old_hook"
           grep -Fq '/etc/apk/repositories.d/' "$old_hook"
           install -D -m 0644 "$source_list" files/usr/share/jrccp-ap/distfeeds.list
           rm -- "$old_hook"
+          test ! -e "$old_hook" || { echo '::error::Legacy APK hook still present in base-files'; exit 1; }
+          if [ -e files/etc/uci-defaults/993_clear_remote_feeds.sh ]; then
+            echo '::error::Unexpected second copy of legacy APK hook'
+            exit 1
+          fi
           new_hook=files/etc/uci-defaults/995-jrccp-ap-repositories
           cat > "$new_hook" <<'APK_BOOT_HOOK'
           #!/bin/sh
