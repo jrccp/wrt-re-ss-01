@@ -1,0 +1,8 @@
+{
+  "admin/services/usbip-control": {
+    "title": "USB/IP",
+    "order": 65,
+    "action": { "type": "view", "path": "usbip-control" },
+    "depends": { "acl": ["luci-app-usbip-control"] }
+  }
+}

@@ -1,0 +1,64 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "USB/IP Control Center"
+msgstr "USB/IP 控制中心"
+
+msgid "Share a local USB device"
+msgstr "服务端：共享本机 USB"
+
+msgid "Connect to a remote USB device"
+msgstr "客户端：连接远端 USB"
+
+msgid "Diagnostics"
+msgstr "状态与诊断"
+
+msgid "Allowed LAN client IPv4"
+msgstr "允许访问的局域网客户端 IPv4"
+
+msgid "Trusted remote LAN host"
+msgstr "可信局域网主机 IPv4"
+
+msgid "Remote device ID"
+msgstr "远端设备 ID"
+
+msgid "Virtual USB port"
+msgstr "虚拟 USB 端口"
+
+msgid "Share this device"
+msgstr "共享此设备"
+
+msgid "Stop sharing"
+msgstr "停止共享"
+
+msgid "List remote devices"
+msgstr "列出远端设备"
+
+msgid "Attach"
+msgstr "连接"
+
+msgid "Detach"
+msgstr "断开"
+
+msgid "Refresh status"
+msgstr "刷新状态"
+
+msgid "Ready. Nothing is shared."
+msgstr "就绪。当前未共享任何设备。"
+
+msgid "Sharing locked: LAN firewall or native service prerequisites are missing."
+msgstr "共享已锁定：局域网防火墙或系统服务条件未满足。"
+
+msgid "USB/IP has no built-in encryption or client authentication. Use only on a trusted LAN."
+msgstr "USB/IP 本身不加密，也不验证客户端身份。仅在可信局域网使用。"
+
+msgid "Select one device and one allowed client. Access closes automatically after 30 minutes. USB storage is not shared by this page."
+msgstr "选择一台 USB 设备和一个允许访问的客户端。访问权限 30 分钟后自动关闭。此页面不共享 USB 存储。"
+
+msgid "List a trusted LAN host, then enter a device ID and attach it. No network discovery or automatic attachment."
+msgstr "先列出可信主机上的设备，再填写设备 ID 并连接。不扫描网络，也不自动连接。"
+
+msgid "Refresh device and service status without changing settings."
+msgstr "只刷新设备和服务状态，不更改设置。"

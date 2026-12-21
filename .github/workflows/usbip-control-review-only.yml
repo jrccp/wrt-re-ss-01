@@ -1,0 +1,26 @@
+name: USB/IP control candidate review
+on:
+  push:
+    branches: [usbip-control-review-v2]
+    paths:
+      - 'review-usbip-control/**'
+      - '.github/workflows/usbip-control-review-only.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Static and isolated fixtures
+        working-directory: review-usbip-control
+        run: |
+          python3 tests/check.py
+          node tests/check-view.js
+          sh tests/rollback.sh
+      - name: Real isolated nft network namespace
+        working-directory: review-usbip-control
+        run: |
+          command -v nft || { sudo apt-get update && sudo apt-get install -y nftables; }
+          sudo bash tests/firewall-netns.sh

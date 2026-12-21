@@ -1,0 +1,7 @@
+{
+  "luci-app-usbip-control": {
+    "description": "View and manage USB/IP on a trusted local network",
+    "read": { "ubus": { "usbip-control": ["status"] } },
+    "write": { "ubus": { "usbip-control": ["start", "release", "share", "stop", "remote", "attach", "detach"] } }
+  }
+}

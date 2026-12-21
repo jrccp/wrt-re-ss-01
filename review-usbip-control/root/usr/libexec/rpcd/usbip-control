@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+. /usr/share/libubox/jshn.sh
+state=/var/run/usbip-control.state
+setname=usbip_control_peers
+table=fw4
+guard=usbip_control_input
+. /usr/libexec/usbip-control/common.sh
+. /usr/libexec/usbip-control/server.sh
+. /usr/libexec/usbip-control/client.sh
+. /usr/libexec/usbip-control/diagnostics.sh
+case "$1:$2" in
+	list:) printf '%s\n' '{"status":{},"start":{},"release":{},"share":{"bus":"string","peer":"string","iface":"string"},"stop":{},"remote":{"peer":"string"},"attach":{"bus":"string","peer":"string"},"detach":{"port":"string"}}'; exit 0 ;;
+	call:status) status; exit 0 ;;
+	call:start|call:release|call:share|call:stop|call:remote|call:attach|call:detach) ;;
+	*) fail "Unsupported request" ;;
+esac
+IFS= read -r input || [ -n "$input" ] || input='{}'
+json_load "$input" || fail "Invalid request"
+json_get_var bus bus
+json_get_var peer peer
+json_get_var iface iface
+json_get_var port port
+umask 077
+exec 9>/var/run/usbip-control.lock
+flock -n 9 || fail "Another USB/IP action is running"
+case "$2" in
+	start) control_start ;;
+	release) control_release ;;
+	share) control_share ;;
+	stop) control_stop ;;
+	remote) control_remote ;;
+	attach) control_attach ;;
+	detach) control_detach ;;
+esac

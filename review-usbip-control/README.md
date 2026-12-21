@@ -1,0 +1,6 @@
+# USB/IP Control Center revision (review candidate)
+- Separate explicit service start/stop and one-device 30-minute export/release. No automatic boot enable. Starting service grants zero addresses. Only page-owned native service is stopped; externally started state is refused.
+- One selected interface br-lan or br18. CIDR normalization only RFC1918 and subset of its single directly connected private IPv4 network; br18 fixed 10.10.18.0/24. No WAN/guest/IPv6 exception, no global firewall modifications beyond dedicated input drop guard. fw4 later policy still controls access; this candidate does not bypass printer VLAN isolation.
+- Independent procd watchdog checks actual service, guard, scope and timed nft elements, releases device when access expires or rules reset; on errors attempts service stop and reports actual state. No automatic binding or storage/hub export; no password-free remote authentication claims.
+- Isolated syntax, parser, ACL, UI and mocked cleanup tests pass. Actual target OpenWrt procd, usbip driver attach/unbind, package install, and router firewall are unverified. Network namespace fixture is only isolated CI; no 231 device rollout.
+- Model: OpenAI ChatGPT (runtime exact model unavailable; not fabricated). Baseline 4a936f1de7b15cec0489cd23c8e1d37adc4a2444.
