@@ -4,7 +4,7 @@
 'require ui';
 
 const methods = {
-	status: [], start: [], release: [], share: ['bus', 'peer', 'iface'], stop: [], remote: ['peer'],
+	status: [], start: [], release: [], share: ['bus', 'peer', 'iface', 'mode', 'gateway', 'destination'], stop: [], remote: ['peer'],
 	attach: ['bus', 'peer'], detach: ['port']
 };
 const api = {};
@@ -47,6 +47,14 @@ return view.extend({
             E('option', {value:'br18'}, ['VLAN18（br18 / 10.10.18.0/24）'])
         ]);
         iface.value='br-lan';
+        const mode = E('select', {'class':'cbi-input-select'}, [
+          E('option',{value:'direct'},['直连内网']),
+          E('option',{value:'routed'},['经 OPNsense 路由（实验）'])
+        ]);
+        mode.value='direct';
+        const gateway = textField('OPNsense 下一跳（仅路由模式）','例如 10.10.10.1');
+        const destination = textField('231 本机 USB/IP 目标地址（仅路由模式）','例如 10.10.10.231');
+
 		const remote = textField(_('Trusted remote LAN host'), '192.168.1.30', 'decimal');
 		const remoteId = textField(_('Remote device ID'), '1-2');
 		const port = textField(_('Virtual USB port'), '0', 'numeric');
@@ -84,7 +92,7 @@ return view.extend({
 					E('td', { 'class': 'td' }, [device.id]),
 					E('td', { 'class': 'td' }, [device.label]),
 					E('td', { 'class': 'td' }, [device.eligible
-						? button('共享此设备（30分钟）', () => action('share', [device.id, peer.field.value.trim(), iface.value]), disabled)
+						? button('共享此设备（30分钟）', () => action('share', [device.id, peer.field.value.trim(), iface.value, mode.value, gateway.field.value.trim(), destination.field.value.trim()]), disabled)
 						: '不可共享：存储、Hub、已绑定或不符合设备条件'])
 				]));
 			}
@@ -97,7 +105,7 @@ return view.extend({
 			E('p', {}, [_('USB/IP has no built-in encryption or client authentication. Use only on a trusted LAN.')]),
 			section(_('Share a local USB device'),
 				'服务默认关闭；启动后访问仍关闭。每次仅共享一个设备和一个网段，授权最长30分钟。',
-				E('div', {}, [backend, status, layout(start, stop, release), E('p',{},['10.10.10.1/24 会归一为 10.10.10.0/24；0.0.0.0/24、公网和 /0 不允许。启用服务不等于共享。']),layout(iface,peer.label),table])),
+				E('div', {}, [backend, status, layout(start, stop, release), E('p',{},['10.10.10.1/24 会归一为 10.10.10.0/24；0.0.0.0/24、公网和 /0 不允许。启用服务不等于共享。']),layout(mode,iface,peer.label),layout(gateway.label,destination.label),E('p',{},['路由模式仅匹配保留原始地址、明确反向路由及指定目标地址的连接。不更改 OPNsense 授权或 NAT。']),table])),
 			section(_('Connect to a remote USB device'),
 				_('List a trusted LAN host, then enter a device ID and attach it. No network discovery or automatic attachment.'),
 				E('div', {}, [layout(remote.label, button(_('List remote devices'), () => action('remote', [remote.field.value.trim()], result => {

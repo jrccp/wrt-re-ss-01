@@ -4,3 +4,7 @@
 - Independent procd watchdog checks actual service, guard, scope and timed nft elements, releases device when access expires or rules reset; on errors attempts service stop and reports actual state. No automatic binding or storage/hub export; no password-free remote authentication claims.
 - Isolated syntax, parser, ACL, UI and mocked cleanup tests pass. Actual target OpenWrt procd, usbip driver attach/unbind, package install, and router firewall are unverified. Network namespace fixture is only isolated CI; no 231 device rollout.
 - Model: OpenAI ChatGPT (runtime exact model unavailable; not fabricated). Baseline 4a936f1de7b15cec0489cd23c8e1d37adc4a2444.
+
+## OPNsense routed candidate
+Explicit mode, ingress, original single private CIDR, 231 local destination, and exact OPNsense gateway. This revision requires a matching explicit reverse route in the main table and default policy rules only; rejects overlap/more-specific routes, default-only lookup, or incomplete state. No SNAT fallback and no active route probe. Both direct and routed tests remain independent. Unsupported route layouts fail closed.
+The requested “全部已选内网” should expand a finite administrator-maintained list of individually verified scopes in one atomic session, never wildcard. This review candidate intentionally supports only “指定网段” (/32 or CIDR). Multi-scope transactional storage and validation are not yet implemented, and do not silently fall back to /0. No production device changes or package.

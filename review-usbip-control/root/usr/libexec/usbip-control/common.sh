@@ -34,3 +34,51 @@ verified_scope() {
  cidr_subset "$normalized" "$subnet" || return 1
  ip -4 route show dev "$iface" scope link | awk -v n="$subnet" '$1==n && $0 !~ / via / {ok=1} END{exit !ok}'
 }
+# Routing mode deliberately accepts an exact static prefix route only. No probes,
+# default route, routing rules, more-specific exceptions, or NAT fallback.
+route_scope() {
+ local addr subnet gw dest other rules routes route count line
+ case "$iface" in br-lan) setname=usbip_control_routed_lan;; br18) setname=usbip_control_routed_vlan18;; *) return 1;; esac
+ normalized="$(normalize_cidr "$peer")" || return 1
+ gw="$(normalize_cidr "$gateway/32")" || return 1
+ dest="$(normalize_cidr "$destination/32")" || return 1
+ addr="$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '$3=="inet"{print $4}')" || return 1
+ subnet="$(normalize_cidr "$addr")" || return 1
+ [ "$iface" != br18 ] || [ "$subnet" = 10.10.18.0/24 ] || return 1
+ [ "${addr%/*}" = "$destination" ] && [ "$gateway" != "$destination" ] && [ "$gw" != "${subnet%/*}/32" ] || return 1
+ cidr_subset "$gw" "$subnet" || return 1
+ ! cidr_subset "$normalized" "$subnet" && ! cidr_subset "$subnet" "$normalized" || return 1
+ rules="$(ip -4 rule show 2>/dev/null)" || return 1
+ printf '%s\n' "$rules" | awk 'NR==1&&$1=="0:"&&$2=="from"&&$3=="all"&&$4=="lookup"&&$5=="local"&&NF==5{ok++}
+ NR==2&&$1=="32766:"&&$2=="from"&&$3=="all"&&$4=="lookup"&&$5=="main"&&NF==5{ok++}
+ NR==3&&$1=="32767:"&&$2=="from"&&$3=="all"&&$4=="lookup"&&$5=="default"&&NF==5{ok++}
+ END{exit !(NR==3&&ok==3)}' || return 1
+ routes="$(ip -4 route show table main 2>/dev/null)" || return 1
+ count=0
+ while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  set -- $line
+  case "$1" in default) continue;; blackhole|unreachable|prohibit|throw) shift;; esac
+  route="$1"; case "$route" in */*) ;; *) route="$route/32";; esac
+  other="$(normalize_cidr "$route")" || continue
+  if [ "$other" = "$normalized" ]; then
+   [ "$#" -ge 5 ] && [ "$2" = via ] && [ "$3" = "$gateway" ] && [ "$4" = dev ] && [ "$5" = "$iface" ] || return 1
+   case " $line " in *" nexthop "*|*" linkdown "*|*" encap "*) return 1;; esac
+   count=$((count+1))
+  elif cidr_subset "$other" "$normalized"; then return 1
+  fi
+ done <<ROUTES
+$routes
+ROUTES
+ [ "$count" = 1 ] || return 1
+ # Kernel route lookup, not traffic. The next hop itself must be directly reachable.
+ ip -4 route get "$gateway" 2>/dev/null | awk -v i="$iface" 'NR==1 && $0 !~ / via / && $1 !~ /^(local|broadcast|unreachable)$/ {for(n=1;n<NF;n++)if($n=="dev"&&$(n+1)==i)ok=1} END{exit !ok}' || return 1
+ scope_element="$normalized . $destination"
+}
+select_scope() {
+ case "${mode:-direct}" in
+ direct) verified_scope && scope_element="$normalized";;
+ routed) route_scope;;
+ *) return 1;;
+ esac
+}

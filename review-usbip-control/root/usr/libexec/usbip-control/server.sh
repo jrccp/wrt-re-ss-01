@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: MIT
 guard_ready() {
-	local rules
-	rules="$(nft list chain inet "$table" "$guard" 2>/dev/null)" || return 1
-	printf '%s\n' "$rules" | grep -qF 'iifname "br-lan" ip saddr @usbip_control_lan tcp dport 3240 return' &&
-	printf '%s\n' "$rules" | grep -qF 'iifname "br18" ip saddr @usbip_control_vlan18 tcp dport 3240 return' &&
-	printf '%s\n' "$rules" | grep -qE '^[[:space:]]*tcp dport 3240 drop([[:space:]]|$)' &&
-	nft list set inet "$table" usbip_control_lan >/dev/null 2>&1 && nft list set inet "$table" usbip_control_vlan18 >/dev/null 2>&1
+ local rules
+ rules="$(nft list chain inet "$table" "$guard" 2>/dev/null)" || return 1
+ printf '%s\n' "$rules" | grep -qF 'iifname "br-lan" ip saddr @usbip_control_lan tcp dport 3240 return' &&
+ printf '%s\n' "$rules" | grep -qF 'iifname "br18" ip saddr @usbip_control_vlan18 tcp dport 3240 return' &&
+ printf '%s\n' "$rules" | grep -qF 'iifname "br-lan" ip saddr . ip daddr @usbip_control_routed_lan tcp dport 3240 return' &&
+ printf '%s\n' "$rules" | grep -qF 'iifname "br18" ip saddr . ip daddr @usbip_control_routed_vlan18 tcp dport 3240 return' &&
+ printf '%s\n' "$rules" | grep -qE '^[[:space:]]*tcp dport 3240 drop([[:space:]]|$)' &&
+ nft list set inet "$table" usbip_control_lan >/dev/null 2>&1 &&
+ nft list set inet "$table" usbip_control_vlan18 >/dev/null 2>&1 &&
+ nft list set inet "$table" usbip_control_routed_lan >/dev/null 2>&1 &&
+ nft list set inet "$table" usbip_control_routed_vlan18 >/dev/null 2>&1
 }
 guard_close() {
- local a=0 b=0
- nft flush set inet "$table" usbip_control_lan >/dev/null 2>&1 || a=1
- nft flush set inet "$table" usbip_control_vlan18 >/dev/null 2>&1 || b=1
- [ "$a$b" = 00 ]
+ local set failed=0
+ for set in usbip_control_lan usbip_control_vlan18 usbip_control_routed_lan usbip_control_routed_vlan18; do
+  nft flush set inet "$table" "$set" >/dev/null 2>&1 || failed=1
+ done
+ [ "$failed" = 0 ]
 }
 native_ready() {
 	# Do not rewrite an existing service or its startup settings.
@@ -83,15 +89,15 @@ control_start() {
 }
 control_share() {
  guard_ready && native_ready && watchdog_running && [ -f "$state.service" ] && native_started && listener || fail "服务或防火墙未就绪"
- verified_scope || fail "网段不属于所选直接连接的私有子网，或接口不存在"
+ select_scope || fail "地址、接口或精确反向路由不匹配；未开放访问"
  local_device "$bus" && ! storage_device "$bus" && ! is_bound "$bus" || fail "设备不可共享"
  [ ! -e "$state" ] || fail "请先释放当前设备"
  for p in /sys/bus/usb/drivers/usbip-host/*; do [ -L "$p" ] && valid_bus "${p##*/}" && fail "已有其他设备被绑定"; done
  guard_close || fail "无法关闭访问规则"
  printf '%s\n' "$bus" > "$state" || fail "记录失败"
- printf '%s %s\n' "$iface" "$normalized" > "$state.scope" || { owned_release; fail "记录失败"; }
+ printf '%s %s %s %s %s\n' "$iface" "$normalized" "${mode:-direct}" "${gateway:--}" "${destination:--}" > "$state.scope" || { owned_release; fail "记录失败"; }
  if ! timeout 8 usbip bind -b "$bus" >/dev/null 2>&1 || ! is_bound "$bus" ||
-    ! nft add element inet "$table" "$setname" "{ $normalized timeout 30m }" >/dev/null 2>&1; then
+    ! nft add element inet "$table" "$setname" "{ $scope_element timeout 30m }" >/dev/null 2>&1; then
    guard_close || :; owned_release || owned_stop || :; fail "共享失败，已尝试清理"
  fi
  emit 1 "共享已授权：$iface / $normalized，最长30分钟"
