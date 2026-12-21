@@ -82,3 +82,31 @@ select_scope() {
  *) return 1;;
  esac
 }
+# One session, one ingress/mode/destination/next-hop, at most eight disjoint
+# administrator-supplied prefixes. Validate all before generating a single nft batch.
+grant_plan() {
+ local input="$peer" oldifs="$IFS" prefix previous list='' elements='' expected_set='' count=0 separator=''
+ case "$input" in ''|*[!0-9./,]*|,*|*,|*,,*) return 1;; esac
+ case "${selection:-single}" in
+  single) case "$input" in *,*) return 1;; esac;;
+  chosen) ;;
+  *) return 1;;
+ esac
+ IFS=,; set -- $input; IFS="$oldifs"
+ [ "$#" -le 8 ] && [ "$#" -gt 0 ] || return 1
+ for prefix in "$@"; do
+  peer="$prefix"; select_scope || { peer="$input"; return 1; }
+  [ -z "$expected_set" ] || [ "$setname" = "$expected_set" ] || { peer="$input"; return 1; }
+  expected_set="$setname"
+  for previous in $(printf '%s' "$list" | tr ',' ' '); do
+   if cidr_subset "$normalized" "$previous" || cidr_subset "$previous" "$normalized"; then peer="$input"; return 1; fi
+  done
+  list="$list$separator$normalized"
+  elements="$elements$separator$scope_element timeout 30m"
+  separator=','
+  count=$((count+1))
+ done
+ peer="$input"
+ normalized="$list"; grant_elements="$elements"
+ [ "$count" -gt 0 ]
+}

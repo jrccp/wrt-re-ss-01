@@ -89,15 +89,15 @@ control_start() {
 }
 control_share() {
  guard_ready && native_ready && watchdog_running && [ -f "$state.service" ] && native_started && listener || fail "服务或防火墙未就绪"
- select_scope || fail "地址、接口或精确反向路由不匹配；未开放访问"
+ grant_plan || fail "地址、接口或精确反向路由不匹配；未开放访问"
  local_device "$bus" && ! storage_device "$bus" && ! is_bound "$bus" || fail "设备不可共享"
  [ ! -e "$state" ] || fail "请先释放当前设备"
  for p in /sys/bus/usb/drivers/usbip-host/*; do [ -L "$p" ] && valid_bus "${p##*/}" && fail "已有其他设备被绑定"; done
  guard_close || fail "无法关闭访问规则"
  printf '%s\n' "$bus" > "$state" || fail "记录失败"
- printf '%s %s %s %s %s\n' "$iface" "$normalized" "${mode:-direct}" "${gateway:--}" "${destination:--}" > "$state.scope" || { owned_release; fail "记录失败"; }
+ printf '%s %s %s %s %s %s\n' "$iface" "$normalized" "${mode:-direct}" "${gateway:--}" "${destination:--}" "${selection:-single}" > "$state.scope" || { owned_release; fail "记录失败"; }
  if ! timeout 8 usbip bind -b "$bus" >/dev/null 2>&1 || ! is_bound "$bus" ||
-    ! nft add element inet "$table" "$setname" "{ $scope_element timeout 30m }" >/dev/null 2>&1; then
+    ! nft add element inet "$table" "$setname" "{ $grant_elements }" >/dev/null 2>&1; then
    guard_close || :; owned_release || owned_stop || :; fail "共享失败，已尝试清理"
  fi
  emit 1 "共享已授权：$iface / $normalized，最长30分钟"

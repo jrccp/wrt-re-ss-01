@@ -46,7 +46,7 @@ deny "$A" 10.10.10.232
 # Simulated OPN forwarding ACL; earlier host guard cannot override it.
 ip netns exec "$P" nft -f - <<'RULE'
 table inet upstream {
- chain fwd { type filter hook forward priority 0; policy accept;
+ chain upstream_forward { type filter hook forward priority 0; policy accept;
  ip saddr 10.10.18.0/24 tcp dport 3240 drop
  }
 }
@@ -57,7 +57,7 @@ probe "$A" 10.10.10.231
 # Masqueraded source arrives as 10.10.10.1, not an allowed original client.
 ip netns exec "$P" nft -f - <<'RULE'
 table ip nat {
- chain post { type nat hook postrouting priority srcnat; policy accept;
+ chain upstream_postrouting { type nat hook postrouting priority srcnat; policy accept;
  ip saddr 10.10.18.0/24 oifname "op0" snat to 10.10.10.1
  }
 }
@@ -71,3 +71,10 @@ probe "$A" 10.10.10.231
 sleep 4
 deny "$A" 10.10.10.231
 echo 'PASS: real routed original-source+ingress+destination, upstream ACL, wrong VLAN/target, SNAT, expiry and reload'
+ip netns exec "$H" nft add element inet fw4 usbip_control_routed_lan '{ 10.10.18.0/24 . 10.10.10.231 timeout 8s,10.10.19.0/24 . 10.10.10.231 timeout 8s }'
+probe "$A" 10.10.10.231
+probe "$B" 10.10.10.231
+ip netns exec "$H" nft flush set inet fw4 usbip_control_routed_lan
+deny "$A" 10.10.10.231
+deny "$B" 10.10.10.231
+echo 'PASS: concrete multi-CIDR one-command grant and simultaneous release'

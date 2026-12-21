@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 D=$(mktemp -d); trap 'rm -f "$D"/*; rmdir "$D"' EXIT
 state="$D/state"; table=fw4; bus=1-2; peer=10.10.18.1/24; iface=br18
 guard_ready(){ :; }; native_ready(){ :; }; watchdog_running(){ :; }; native_started(){ :; }; listener(){ :; }
-select_scope(){ normalized=10.10.18.0/24; scope_element="$normalized"; setname=usbip_control_vlan18; }
+grant_plan(){ normalized=10.10.18.0/24; grant_elements="$normalized timeout 30m"; setname=usbip_control_vlan18; }
 local_device(){ :; }; storage_device(){ return 1; }
 valid_bus(){ :; }; is_bound(){ [ -e "$D/bound" ]; }
 guard_close(){ rm -f "$D/open"; }

@@ -10,7 +10,7 @@ guard=usbip_control_input
 . /usr/libexec/usbip-control/client.sh
 . /usr/libexec/usbip-control/diagnostics.sh
 case "$1:$2" in
-	list:) printf '%s\n' '{"status":{},"start":{},"release":{},"share":{"bus":"string","peer":"string","iface":"string","mode":"string","gateway":"string","destination":"string"},"stop":{},"remote":{"peer":"string"},"attach":{"bus":"string","peer":"string"},"detach":{"port":"string"}}'; exit 0 ;;
+	list:) printf '%s\n' '{"status":{},"start":{},"release":{},"share":{"bus":"string","peer":"string","iface":"string","mode":"string","gateway":"string","destination":"string","selection":"string"},"stop":{},"remote":{"peer":"string"},"attach":{"bus":"string","peer":"string"},"detach":{"port":"string"}}'; exit 0 ;;
 	call:status) status; exit 0 ;;
 	call:start|call:release|call:share|call:stop|call:remote|call:attach|call:detach) ;;
 	*) fail "Unsupported request" ;;
@@ -23,6 +23,7 @@ json_get_var iface iface
 json_get_var mode mode
 json_get_var gateway gateway
 json_get_var destination destination
+json_get_var selection selection
 json_get_var port port
 umask 077
 exec 9>/var/run/usbip-control.lock

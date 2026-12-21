@@ -13,8 +13,8 @@ while :; do
    exit 0
   fi
   [ -f "$state" ] || exit 0
-  read -r iface peer mode gateway destination < "$state.scope" || { owned_stop || :; exit 0; }
-  if ! select_scope || ! nft list set inet "$table" "$setname" 2>/dev/null | grep -q 'elements[[:space:]]*='; then
+  read -r iface peer mode gateway destination selection < "$state.scope" || { owned_stop || :; exit 0; }
+  if ! grant_plan || ! nft list set inet "$table" "$setname" 2>/dev/null | grep -q 'elements[[:space:]]*='; then
    guard_close || { owned_stop || :; exit 0; }
    owned_release || owned_stop || :
   fi
