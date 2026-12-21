@@ -8,7 +8,8 @@ permissions:
   contents: read
 concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
-  cancel-in-progress: false
+  cancel-in-progress: >-
+    ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build: preserve failed-package serial diagnostics on current formal workflow' }}
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -699,10 +700,68 @@ jobs:
         working-directory: upstream/action_build
         shell: bash
         run: |
+          set -euo pipefail
           export PATH="/usr/bin:$PATH"
           echo 'Starting the formal firmware and package build, gated by the upstream profile and measured FIT.'
-          make download -j8 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-download.log"
-          make -j"$(nproc)" 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-build.log"
+          log_base="$RUNNER_TEMP/re-ss-01-ap"
+          capture_resources() {
+            {
+              printf '\n--- %s: %s ---\n' "$(date -u +%FT%TZ)" "$1"
+              printf 'nproc: '; nproc || true
+              free -h || true
+              df -h "$PWD" "$RUNNER_TEMP" || true
+              df -i "$PWD" "$RUNNER_TEMP" || true
+              for f in /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.peak; do
+                if [ -r "$f" ]; then printf '%s:\n' "$f"; cat "$f" || true; fi
+              done
+              ulimit -a || true
+            } >> "$log_base-resources.log" 2>&1
+          }
+          capture_resources before-download
+          if make download -j8 2>&1 | tee "$log_base-download.log"; then
+            :
+          else
+            capture_resources failed-download
+            echo '::warning::Parallel download failed; repeating download only with one job and V=s.'
+            make -j1 V=s download 2>&1 | tee "$log_base-download-retry.log"
+          fi
+          capture_resources before-world
+          if make -j"$(nproc)" 2>&1 | tee "$log_base-build.log"; then
+            :
+          else
+            capture_resources failed-world
+            echo '::warning::Parallel firmware build failed; reproducing failed package targets on this same runner before any final audit.'
+            mapfile -t failed_packages < <(sed -nE 's/^[[:space:]]*ERROR: (package\/[A-Za-z0-9_.\/+-]+) failed to build\.[[:space:]]*$/\1/p' "$log_base-build.log" | sort -u)
+            for package in "${failed_packages[@]}"; do
+              case "$package" in
+                package/*) ;;
+                *) echo "::error::Unexpected failed package path"; exit 1 ;;
+              esac
+              if [[ "$package" == *..* ]]; then
+                echo "::error::Invalid failed package path: $package"; exit 1
+              fi
+              printf '\n--- Reproduce %s with -j1 V=s ---\n' "$package" | tee -a "$log_base-package-retry.log"
+              if make -j1 V=s "$package/compile" 2>&1 | tee -a "$log_base-package-retry.log"; then
+                printf 'Isolated retry succeeded: %s\n' "$package" | tee -a "$log_base-package-retry.log"
+              else
+                capture_resources failed-isolated-package
+                echo "::error::Isolated package retry failed: $package; see package-retry log. No firmware audit or upload."
+                exit 1
+              fi
+            done
+            # Unknown failure or successful package retry: finish remaining world on
+            # the same build tree, with serial verbose output. No clean, no source
+            # replacement, no change to package selection, no unverified artifacts.
+            echo 'Finishing world with -j1 V=s in the existing build tree.'
+            if make -j1 V=s 2>&1 | tee "$log_base-world-retry.log"; then
+              capture_resources recovered-world
+            else
+              capture_resources failed-world-retry
+              echo '::error::Serial world retry failed; see world-retry log. No firmware audit or upload.'
+              exit 1
+            fi
+          fi
+          capture_resources finished-world
           # Gate actual backports driver config, not only top-level menuconfig.
           mapfile -t macconfigs < <(find build_dir/target-* -type f -path '*/backports-*/.config')
           test "${#macconfigs[@]}" -gt 0
