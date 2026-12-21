@@ -1,0 +1,15 @@
+{
+  "admin/network/jrccp-multidial": {
+    "title": "JRCCP 多线多拨",
+    "order": 85,
+    "action": {
+      "type": "view",
+      "path": "jrccp-multidial/index"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-jrccp-multidial"
+      ]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "luci-app-jrccp-multidial": {
+    "description": "Manage isolated additional PPPoE sessions",
+    "read": {
+      "ubus": {
+        "jrccp.multidial": [
+          "status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "jrccp.multidial": [
+          "apply"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,237 @@
+#!/bin/sh
+# Copyright (c) 2026 jrccp. MIT.
+# No persistent daemon, no automatic installation-time changes.
+set -f
+umask 077
+PREFIX=jrccp_md
+owner=jrccp-multidial-v1
+cfg=/etc/config
+sysnet=/sys/class/net
+
+u() { uci -q "$@"; }
+sections() { u -X show "$1" | sed -n "s/^$1\.\([A-Za-z0-9_]*\)=$2$/\1/p"; }
+validname() { case "$1" in ''|*[!a-zA-Z0-9_]*) return 1;; esac; [ "${#1}" -le 32 ]; }
+validdev() { case "$1" in ''|*[!a-zA-Z0-9_.-]*) return 1;; esac; [ "${#1}" -le 15 ]; }
+contains() { for c in $1; do [ "$c" = "$2" ] && return 0; done; return 1; }
+
+is_owned() {
+    [ "$(u get "network.$1.jrccp_owner")" = "$owner" ]
+}
+# Strictly limit supported source to an existing PPPoE interface on one
+# non-bridged Ethernet (or VLAN) device, assigned to the unique WAN zone.
+candidate() {
+    validname "$1" || return 1
+    case "$1" in lan*|loopback|jrccp_md*) return 1;; esac
+    [ "$(u get "network.$1")" = interface ] || return 1
+    [ "$(u get "network.$1.proto")" = pppoe ] || return 1
+    [ "$(u get "network.$1.disabled")" != 1 ] || return 1
+    [ "$(u get "network.$1.auto")" != 0 ] || return 1
+    dev=$(u get "network.$1.device")
+    validdev "$dev" || return 1
+    case "$dev" in br-*|wlan*|phy*|ppp*|jrccp*) return 1;; esac
+    [ "$(cat "$sysnet/$dev/type" 2>/dev/null)" = 1 ] || return 1
+    [ ! -e "$sysnet/$dev/bridge" ] && [ ! -e "$sysnet/$dev/master" ] || return 1
+    [ -n "$(u get "network.$1.username")" ] || return 1
+    # Never clone arbitrary pppd scripts, unmanaged options, or custom addresses.
+    for option in pppd_options pppd_plugin connect disconnect macaddr ipaddr; do
+        [ -z "$(u get "network.$1.$option")" ] || return 1
+    done
+    zone=
+    for z in $(sections firewall zone); do
+        if [ "$(u get "firewall.$z.name")" = wan ]; then
+            [ -z "$zone" ] || return 1
+            zone=$z
+        fi
+        if contains "$(u get "firewall.$z.network")" "$1"; then
+            [ "$(u get "firewall.$z.name")" = wan ] || return 1
+        fi
+    done
+    [ -n "$zone" ] && contains "$(u get "firewall.$zone.network")" "$1" || return 1
+    for n in $(sections network interface); do
+        [ "$n" = "$1" ] && continue
+        is_owned "$n" && continue
+        [ "$(u get "network.$n.device")" != "$dev" ] || return 1
+        [ "$(u get "network.$n.ifname")" != "$dev" ] || return 1
+    done
+    for n in $(sections network device); do
+        [ "$(u get "network.$n.type")" = bridge ] || continue
+        contains "$(u get "network.$n.ports")" "$dev" && return 1
+    done
+    return 0
+}
+online() {
+    [ "$(ubus -t 2 call "network.interface.$1" status 2>/dev/null |
+        jsonfilter -e '@.up' 2>/dev/null)" = true ] && printf true || printf false
+}
+status() {
+    printf '{"candidates":['
+    sep=
+    for w in $(sections network interface); do
+        candidate "$w" || continue
+        printf '%s{"name":"%s","device":"%s","up":%s}' "$sep" "$w" "$dev" "$(online "$w")"
+        sep=,
+    done
+    printf '],"sessions":['
+    sep=
+    for i in 2 3 4 5 6 7 8; do
+        w="${PREFIX}_w$i"
+        [ "$(u get "network.$w")" = interface ] && is_owned "$w" || continue
+        src=$(u get "network.$w.jrccp_source")
+        validname "$src" || src=unknown
+        printf '%s{"name":"%s","source":"%s","up":%s}' "$sep" "$w" "$src" "$(online "$w")"
+        sep=,
+    done
+    printf '],"balancing":false}\n'
+}
+fail() { printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
+# Values for the batch are only passed through stdin, never exposed in process arguments.
+# UCI single-quoted syntax; reject embedded line breaks rather than permit command injection.
+quote() {
+    [ "$(printf %s "$1" | wc -l | tr -d ' ')" = 0 ] || return 1
+    printf "'"
+    printf %s "$1" | sed "s/'/'\\\\''/g"
+    printf "'"
+}
+setopt() {
+    v=$(quote "$2") || return 1
+    printf 'set %s=%s\n' "$1" "$v" >> "$batch"
+}
+# Refuse to overwrite / delete an identically-named but unowned section.
+conflicts() {
+    for j in 2 3 4 5 6 7 8; do
+        for p in w d; do
+            n="${PREFIX}_$p$j"
+            t=$(u get "network.$n")
+            [ -n "$t" ] || continue
+            is_owned "$n" || return 1
+            case "$p:$t" in w:interface|d:device) ;; *) return 1;; esac
+        done
+        # If a live device name is unowned, refuse to take it over.
+        n="${PREFIX}$j"
+        if [ -e "$sysnet/$n" ]; then
+            is_owned "${PREFIX}_d$j" || return 1
+        fi
+        for q in $(sections network device); do
+            [ "$(u get "network.$q.name")" = "$n" ] || continue
+            [ "$q" = "${PREFIX}_d$j" ] && is_owned "$q" || return 1
+        done
+    done
+    return 0
+}
+pending() { [ -n "$(u changes network)" ] || [ -n "$(u changes firewall)" ]; }
+# Private copies ensure validation / failed UCI batches do not mutate live configuration.
+cleanup() { [ -z "$tmp" ] || rm -rf "$tmp"; rmdir /var/lock/jrccp-multidial 2>/dev/null; }
+apply() {
+    case "$2" in 1|2|3|4|5|6|7|8) ;; *) fail INVALID_COUNT;; esac
+    mkdir /var/lock/jrccp-multidial 2>/dev/null || fail BUSY
+    tmp=
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    pending && fail PENDING_UCI
+    conflicts || fail NAME_CONFLICT
+    if [ "$2" -gt 1 ]; then
+        candidate "$1" || fail INVALID_WAN
+        [ "$(online "$1")" = true ] || fail WAN_NOT_UP
+        src=$1
+        srcdev=$dev
+        srczone=$zone
+    fi
+    tmp=$(mktemp -d /tmp/jrccp-md.XXXXXX) || fail TEMP_FAILED
+    mkdir "$tmp/stage" "$tmp/delta" || fail TEMP_FAILED
+    cp -p "$cfg/network" "$cfg/firewall" "$tmp/" || fail COPY_FAILED
+    cp -p "$tmp/network" "$tmp/firewall" "$tmp/stage/" || fail COPY_FAILED
+    batch="$tmp/batch"
+    : > "$batch"
+    changed=0
+    # Remove only own sections and their own firewall membership; preserve all other config.
+    for j in 2 3 4 5 6 7 8; do
+        w="${PREFIX}_w$j"
+        d="${PREFIX}_d$j"
+        if is_owned "$w"; then
+            for z in $(sections firewall zone); do
+                if contains "$(u get "firewall.$z.network")" "$w"; then
+                    printf 'del_list firewall.%s.network=%s\n' "$z" "$w" >> "$batch"
+                fi
+            done
+            printf 'delete network.%s\n' "$w" >> "$batch"
+            changed=1
+        fi
+        if is_owned "$d"; then
+            printf 'delete network.%s\n' "$d" >> "$batch"
+            changed=1
+        fi
+    done
+    if [ "$2" -gt 1 ]; then
+        j=2
+        while [ "$j" -le "$2" ]; do
+            w="${PREFIX}_w$j"
+            d="${PREFIX}_d$j"
+            m="${PREFIX}$j"
+            printf 'set network.%s=device\nset network.%s=interface\n' "$d" "$w" >> "$batch"
+            setopt "network.$d.type" macvlan && setopt "network.$d.name" "$m" &&
+            setopt "network.$d.ifname" "$srcdev" && setopt "network.$d.mode" vepa &&
+            setopt "network.$d.jrccp_owner" "$owner" &&
+            setopt "network.$w.device" "$m" && setopt "network.$w.proto" pppoe &&
+            setopt "network.$w.jrccp_owner" "$owner" && setopt "network.$w.jrccp_source" "$src" &&
+            setopt "network.$w.auto" 1 && setopt "network.$w.ipv6" 0 &&
+            setopt "network.$w.defaultroute" 0 && setopt "network.$w.peerdns" 0 &&
+            setopt "network.$w.metric" "$((100+j))" || fail ENCODE_FAILED
+            for key in username password service ac mtu keepalive demand padi_attempts padi_timeout; do
+                val=$(u get "network.$src.$key") && setopt "network.$w.$key" "$val" || {
+                    [ -z "$val" ] || fail ENCODE_FAILED
+                }
+            done
+            printf 'add_list firewall.%s.network=%s\n' "$srczone" "$w" >> "$batch"
+            j=$((j+1))
+        done
+        changed=1
+    fi
+    [ "$changed" = 1 ] || { printf '{"ok":true,"changed":false}\n'; return; }
+    # Stage/commit with a private config and delta directory, never output secrets.
+    uci -q -c "$tmp/stage" -P "$tmp/delta" batch < "$batch" >/dev/null 2>&1 || fail UCI_BATCH_FAILED
+    for p in network firewall; do
+        uci -q -c "$tmp/stage" -P "$tmp/delta" commit "$p" >/dev/null 2>&1 || fail UCI_COMMIT_FAILED
+    done
+    pending && fail PENDING_UCI
+    cmp -s "$tmp/network" "$cfg/network" && cmp -s "$tmp/firewall" "$cfg/firewall" || fail CONFIG_CHANGED
+    # Refuse stale/foreign temporary files, including symlinks.
+    for p in network firewall; do
+        [ ! -e "$cfg/.jrccp-md-$p" ] && [ ! -L "$cfg/.jrccp-md-$p" ] || fail STAGING_CONFLICT
+    done
+    # Write same-filesystem staging copies. Both originals remain intact until mv.
+    for p in network firewall; do
+        cp -p "$tmp/stage/$p" "$cfg/.jrccp-md-$p" || {
+            rm -f "$cfg/.jrccp-md-network" "$cfg/.jrccp-md-firewall"
+            fail WRITE_FAILED
+        }
+    done
+    mv -f "$cfg/.jrccp-md-firewall" "$cfg/firewall" || {
+        rm -f "$cfg/.jrccp-md-network" "$cfg/.jrccp-md-firewall"
+        fail WRITE_FAILED
+    }
+    if ! mv -f "$cfg/.jrccp-md-network" "$cfg/network"; then
+        if cp -p "$tmp/firewall" "$cfg/.jrccp-md-firewall" && mv -f "$cfg/.jrccp-md-firewall" "$cfg/firewall"; then
+            rm -f "$cfg/.jrccp-md-network"
+            fail WRITE_FAILED
+        fi
+        fail ROLLBACK_FAILED
+    fi
+    # Reload is deliberate and explicit. No ifdown, no killall, no global restart.
+    if ubus -t 3 call network reload >/dev/null 2>&1 &&
+        /etc/init.d/firewall reload >/dev/null 2>&1; then
+        printf '{"ok":true,"changed":true}\n'
+    else
+        # Do not silently claim dial success or overwrite potentially concurrent edits.
+        printf '{"ok":true,"changed":true,"warning":"RELOAD_FAILED"}\n'
+    fi
+}
+case "$1:$2" in
+    list:) printf '%s\n' '{"status":{},"apply":{"wan":"","count":0}}';;
+    call:status) status;;
+    call:apply)
+        request=$(cat)
+        wan=$(printf %s "$request" | jsonfilter -e '@.wan' 2>/dev/null)
+        count=$(printf %s "$request" | jsonfilter -e '@.count' 2>/dev/null)
+        apply "$wan" "$count";;
+    *) exit 1;;
+esac
