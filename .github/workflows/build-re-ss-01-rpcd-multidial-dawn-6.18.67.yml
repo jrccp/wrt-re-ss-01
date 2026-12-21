@@ -215,6 +215,21 @@ jobs:
             test "$lucky_hash" = e79982e1733d51b3237838e251bbc606e65aad1904884fb65a427d57bb6f83e3
             sed -i "s/^PKG_HASH:=skip$/PKG_HASH:=$lucky_hash/" "$lucky_mk"
             grep -Fx "PKG_HASH:=$lucky_hash" "$lucky_mk"
+            # Preserve the official UPX executable byte-for-byte: sstrip
+            # truncates the official file from 14309477 to 14308598 bytes.
+            python3 - "$lucky_mk" <<'LUCKY_NO_STRIP'
+          from pathlib import Path
+          import sys,re
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          marker='include $(INCLUDE_DIR)/package.mk\n'
+          assert s.count(marker)==1
+          s=re.sub(r'(?m)^[ \t]*(?:RSTRIP|STRIP)[ \t]*[:?+]?=.*\n','',s)
+          s=s.replace(marker,marker+'\n# Official prebuilt UPX binary: do not strip or rewrite it.\nRSTRIP:=:\nSTRIP:=:\n')
+          p.write_text(s)
+          LUCKY_NO_STRIP
+            grep -Fx 'RSTRIP:=:' "$lucky_mk"
+            printf '%s  %s\n' b468d1170d5f7fca6afc582138aade54be62e6326d066401a678a52cc7e0c0ef "$RUNNER_TEMP/lucky-preflight/lucky" | sha256sum -c
             if grep -Fq 'wanji.tar.gz' "$lucky_mk"; then exit 1; fi
             echo "KEEP" > "$RUNNER_TEMP/lucky-selection"
           elif [ "$lucky_rc" -eq 10 ]; then
@@ -809,10 +824,19 @@ jobs:
             grep -F "option enabled '0'" "$RUNNER_TEMP/lucky-default"
             unsquashfs -cat "$rootfs" usr/bin/lucky > "$RUNNER_TEMP/lucky-image"
             file "$RUNNER_TEMP/lucky-image" | grep -E 'ELF 64-bit.*ARM aarch64'
+            printf '%s  %s\n' b468d1170d5f7fca6afc582138aade54be62e6326d066401a678a52cc7e0c0ef "$RUNNER_TEMP/lucky-image" | sha256sum -c
+            cmp "$RUNNER_TEMP/lucky-preflight/lucky" "$RUNNER_TEMP/lucky-image"
+            sha256sum "$RUNNER_TEMP/lucky-image" >> "$fw/LUCKY-STARTUP.txt"
             image_test="$RUNNER_TEMP/lucky-image-smoke"
             install -d "$image_test"
             install -m 0755 "$RUNNER_TEMP/lucky-image" "$image_test/lucky"
-            sudo unshare -n -- bash "$RUNNER_TEMP/lucky-preflight/test-start.sh" "$image_test" | tee -a "$fw/LUCKY-STARTUP.txt"
+            image_rc=0
+            sudo unshare -n -- bash "$RUNNER_TEMP/lucky-preflight/test-start.sh" "$image_test" | tee -a "$fw/LUCKY-STARTUP.txt" || image_rc=$?
+            sudo cat "$image_test/process.log" > "$RUNNER_TEMP/re-ss-01-ap-lucky-image-smoke.log" || true
+            if [ "$image_rc" -ne 0 ]; then
+              cat "$RUNNER_TEMP/re-ss-01-ap-lucky-image-smoke.log"
+              exit "$image_rc"
+            fi
           else
             if grep -Eq 'squashfs-root/usr/bin/lucky$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
             if [ -f "$RUNNER_TEMP/lucky-preflight/result" ]; then cp "$RUNNER_TEMP/lucky-preflight/result" "$fw/LUCKY-STARTUP.txt"; fi
