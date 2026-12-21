@@ -212,6 +212,7 @@ jobs:
             grep -Fx 'PKG_VERSION:=3.5.0' "$lucky_mk"
             sed -i '/wanji\.tar\.gz/d' "$lucky_mk"
             read -r lucky_hash _ < "$RUNNER_TEMP/lucky-preflight/asset.lock"
+            test "$lucky_hash" = e79982e1733d51b3237838e251bbc606e65aad1904884fb65a427d57bb6f83e3
             sed -i "s/^PKG_HASH:=skip$/PKG_HASH:=$lucky_hash/" "$lucky_mk"
             grep -Fx "PKG_HASH:=$lucky_hash" "$lucky_mk"
             if grep -Fq 'wanji.tar.gz' "$lucky_mk"; then exit 1; fi
@@ -361,6 +362,47 @@ jobs:
           install -d package/jrccp
           cp -a "$GITHUB_WORKSPACE/multidial-source/packages/luci-app-jrccp-multidial" package/jrccp/
           chmod 0755 package/jrccp/luci-app-jrccp-multidial/root/usr/libexec/rpcd/jrccp.multidial
+          # Explicit OpenWrt package recipe; standalone luci.mk discovery did not enter the registry.
+          # Install the audited unminified frontend byte-for-byte to preserve the image comparison gate.
+          cat > package/jrccp/luci-app-jrccp-multidial/Makefile <<'MULTIDIAL_MK'
+          include $(TOPDIR)/rules.mk
+          PKG_NAME:=luci-app-jrccp-multidial
+          PKG_VERSION:=0.1.0
+          PKG_RELEASE:=1
+          PKG_LICENSE:=MIT
+          PKG_LICENSE_FILES:=LICENSE
+          PKG_MAINTAINER:=jrccp
+          PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Package/luci-app-jrccp-multidial
+            SECTION:=luci
+            CATEGORY:=LuCI
+            SUBMENU:=3. Applications
+            TITLE:=JRCCP PPPoE multi-session manager
+            DEPENDS:=+luci-base +rpcd +uci +ubus +jsonfilter +kmod-macvlan +ppp-mod-pppoe +luci-proto-ppp
+            PKGARCH:=all
+          endef
+
+          define Build/Prepare
+          endef
+
+          define Build/Configure
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/luci-app-jrccp-multidial/install
+          	$(INSTALL_DIR) $(1)/www
+          	$(CP) ./htdocs/. $(1)/www/
+          	$(CP) ./root/. $(1)/
+          	chmod 0755 $(1)/usr/libexec/rpcd/jrccp.multidial
+          endef
+
+          $(eval $(call BuildPackage,luci-app-jrccp-multidial))
+          MULTIDIAL_MK
           # The user wants a full image, not a split userland package plan.
           builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue dae luci-app-daede kmod-xdp-sockets-diag luci-app-jrccp-multidial kmod-macvlan kmod-pppoe ppp ppp-mod-pppoe luci-proto-ppp'
           separate=''
@@ -510,7 +552,9 @@ jobs:
 
           for key in IMAGEOPT VERSIONOPT VERSION_REPO SIGN_EACH_PACKAGE; do sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config; done
           printf 'CONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\nCONFIG_SIGN_EACH_PACKAGE=y\nCONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
+          rm -f tmp/info/.scan-packageinfo.stamp
           PATH="/usr/bin:$PATH" make defconfig
+          grep -Fx 'Package: luci-app-jrccp-multidial' tmp/.packageinfo
           check_config() {
             if ! grep -Fx "$1" .config; then
               echo "::error::Required configuration missing: $1"
