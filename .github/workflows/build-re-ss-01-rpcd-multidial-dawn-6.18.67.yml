@@ -552,8 +552,29 @@ jobs:
 
           for key in IMAGEOPT VERSIONOPT VERSION_REPO SIGN_EACH_PACKAGE; do sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config; done
           printf 'CONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\nCONFIG_SIGN_EACH_PACKAGE=y\nCONFIG_VERSION_REPO="%s"\n' "$UPSTREAM_APK_REPO" >> .config
+          # Narrow ath11k-only repair: enable regulatory user hints without
+          # selecting the broad legacy ATH_USER_REGD EEPROM-override option.
+          # Preserve the stock wifi-scripts country acceptance gate.
+          python3 - <<'ATH11K_REG_HINT'
+          from pathlib import Path
+          p=Path('package/kernel/mac80211/ath.mk')
+          s=p.read_text()
+          marker='config-$(CONFIG_ATH_USER_REGD) += ATH_USER_REGD ATH_REG_DYNAMIC_USER_REG_HINTS\n'
+          assert s.count(marker)==1
+          addition='''# ath11k must accept the real user regulatory hint even without legacy kmod-ath
+          ifneq ($(filter y m,$(CONFIG_PACKAGE_kmod-ath11k)),)
+          ifneq ($(CONFIG_ATH_USER_REGD),y)
+          config-y += ATH_REG_DYNAMIC_USER_REG_HINTS
+          endif
+          endif
+          '''
+          p.write_text(s.replace(marker,marker+addition))
+          ATH11K_REG_HINT
           rm -f tmp/info/.scan-packageinfo.stamp
           PATH="/usr/bin:$PATH" make defconfig
+          grep -Fx 'CONFIG_PACKAGE_kmod-ath11k=y' .config
+          grep -Fx 'CONFIG_WIFI_SCRIPTS_UCODE=y' .config
+          grep -Fx 'config-y += ATH_REG_DYNAMIC_USER_REG_HINTS' package/kernel/mac80211/ath.mk
           grep -Fx 'Package: luci-app-jrccp-multidial' tmp/.packageinfo
           check_config() {
             if ! grep -Fx "$1" .config; then
@@ -667,6 +688,19 @@ jobs:
           echo 'Starting the formal firmware and package build, gated by the upstream profile and measured FIT.'
           make download -j8 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-download.log"
           make -j"$(nproc)" 2>&1 | tee "$RUNNER_TEMP/re-ss-01-ap-build.log"
+          # Gate actual backports driver config, not only top-level menuconfig.
+          mapfile -t macconfigs < <(find build_dir/target-* -type f -path '*/backports-*/.config')
+          test "${#macconfigs[@]}" -gt 0
+          : > "$RUNNER_TEMP/ATH-REGULATORY.txt"
+          for cfg in "${macconfigs[@]}"; do
+            if grep -Eq '^(CPTCFG|CONFIG)_ATH11K=[my]$' "$cfg"; then
+              grep -E '^(CPTCFG|CONFIG)_ATH_REG_DYNAMIC_USER_REG_HINTS=y$' "$cfg" | tee -a "$RUNNER_TEMP/ATH-REGULATORY.txt"
+              grep -E '^(CPTCFG|CONFIG)_CFG80211_CERTIFICATION_ONUS=y$' "$cfg" | tee -a "$RUNNER_TEMP/ATH-REGULATORY.txt"
+              if grep -Eq '^(CPTCFG|CONFIG)_ATH_USER_REGD=[ym]$' "$cfg"; then exit 1; fi
+              printf '%s\n' "$cfg" >> "$RUNNER_TEMP/ATH-REGULATORY.txt"
+            fi
+          done
+          test -s "$RUNNER_TEMP/ATH-REGULATORY.txt"
       - name: Audit sysupgrade, default state, package signatures and ABI
         working-directory: upstream/action_build
         shell: bash
@@ -997,6 +1031,10 @@ jobs:
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           grep -E '^wpad-mesh-openssl ' "$fw/IMAGE-PACKAGES.txt"
+          grep -Fx 'luci-theme-vantage 1.4.1-r1' "$fw/IMAGE-PACKAGES.txt"
+          unsquashfs -cat "$rootfs" lib/netifd/wireless/mac80211.sh > "$RUNNER_TEMP/REGULATORY-WIFI-SCRIPT.txt"
+          grep -F 'REGULATORY_COUNTRY_PENDING' "$RUNNER_TEMP/REGULATORY-WIFI-SCRIPT.txt"
+          cp "$RUNNER_TEMP/ATH-REGULATORY.txt" "$fw/ATH-REGULATORY.txt"
           if grep -Fxq KEEP "$RUNNER_TEMP/lucky-selection"; then
             grep -Fx 'lucky 3.5.0-r1' "$fw/IMAGE-PACKAGES.txt"
           else
