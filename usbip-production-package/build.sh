@@ -42,7 +42,6 @@ umask 022
 f="$out/luci-app-usbip-control-0.2.0-r3.apk"
 sudo chown -R root:root "$tmp/stage"
 sudo "$apk" mkpkg --compat 3.0.0_pre1 --compression deflate:9 --sign-key "$tmp/private.pem" \
- --script pre-install:usbip-production-package/preflight.sh --script pre-upgrade:usbip-production-package/preflight.sh \
  --info name:luci-app-usbip-control --info version:0.2.0-r3 --info arch:noarch --info license:MIT \
  --info 'description:USB/IP control candidate with explicit start and protected firmware migration' \
  --info 'depends:luci-base rpcd firewall4 usbip-client usbip-server flock ip-full jshn jsonfilter' --files "$tmp/stage" --output "$f"
@@ -52,5 +51,11 @@ if "$apk" --keys-dir "$tmp/empty" --no-network verify "$f"; then exit 8; fi
 "$apk" --keys-dir "$out/keys" --no-network adbdump "$f" > "$out/apk-metadata.txt"
 "$apk" --keys-dir "$out/keys" --no-network extract --no-chown --destination "$tmp/extracted" "$f"
 diff -r "$tmp/stage" "$tmp/extracted"
-bash usbip-production-package/test-real-upgrade.sh "$apk" "$f" "$tmp/private.pem" "$out/keys/usbip-control-production-r3.pem.pub"
-( cd "$out"; wc -c *.apk keys/*.pub; sha256sum *.apk keys/*.pub > SHA256SUMS.txt; cat SHA256SUMS.txt )
+cp usbip-production-package/preflight.sh "$out/preflight.sh"
+h1="$(sha256sum "$f" | cut -d' ' -f1)"
+h2="$(sha256sum "$out/keys/usbip-control-production-r3.pem.pub" | cut -d' ' -f1)"
+h3="$(sha256sum "$out/preflight.sh" | cut -d' ' -f1)"
+sed -e "s/@APK_HASH@/$h1/g" -e "s/@PUB_HASH@/$h2/g" -e "s/@PRE_HASH@/$h3/g" usbip-production-package/coordinator.in > "$out/maintenance-install.sh"
+chmod 755 "$out/maintenance-install.sh"
+bash usbip-production-package/test-real-upgrade.sh "$apk" "$f" "$tmp/private.pem" "$out/keys/usbip-control-production-r3.pem.pub" "$out"
+( cd "$out"; wc -c *.apk keys/*.pub; sha256sum *.apk keys/*.pub preflight.sh maintenance-install.sh > SHA256SUMS.txt; cat SHA256SUMS.txt )

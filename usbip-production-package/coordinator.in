@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Release-channel coordinator; never use bare apk add for this replacement.
+set -eu
+[ "$#" -eq 4 ] && [ "$1" = --apply-maintenance ] || { echo 'Maintenance approval and three verified files are required.' >&2; exit 2; }
+[ "$(id -u)" = 0 ] || exit 77
+apk_file="$2"; pub="$3"; pre="$4"
+digest(){ sha256sum "$1" | cut -d' ' -f1; }
+[ "$(digest "$apk_file")" = @APK_HASH@ ] || exit 76
+[ "$(digest "$pub")" = @PUB_HASH@ ] || exit 76
+[ "$(digest "$pre")" = @PRE_HASH@ ] || exit 76
+umask 077
+exec 9>/var/run/usbip-control.lock
+flock -n 9 || exit 75
+d="$(mktemp -d /tmp/usbip-maintenance.XXXXXX)"
+trap 'rm -f "$d/key.pub"; rmdir "$d"' EXIT
+cp "$pub" "$d/key.pub"
+apk --keys-dir "$d" --no-network verify "$apk_file"
+sh "$pre"
+apk --keys-dir "$d" --no-network add --simulate "$apk_file"
+sh "$pre"
+old=/etc/nftables.d/90-usbip-control.nft
+cfg=/etc/config/usbipd
+[ ! -L "$cfg" ] || exit 76
+[ ! -e "$cfg" ] || [ -f "$cfg" ] || exit 76
+if [ -f "$old" ] || [ -f "$cfg" ]; then
+ [ ! -L /etc/usbip-control-migration ] || exit 76
+ mkdir -p /etc/usbip-control-migration
+ backup="$(mktemp -d /etc/usbip-control-migration/before-upgrade.XXXXXX)"
+ if [ -f "$old" ]; then cp -p "$old" "$backup/90-usbip-control.nft"; cmp -s "$old" "$backup/90-usbip-control.nft"; fi
+ if [ -f "$cfg" ]; then cp -p "$cfg" "$backup/usbipd"; cmp -s "$cfg" "$backup/usbipd"; fi
+ printf '%s\n' "Existing guard and service config backed up: $backup"
+fi
+# No daemon, rpcd, or firewall reload from this coordinator.
+apk --keys-dir "$d" --no-network add "$apk_file"
+printf '%s\n' 'Files replaced. Active firewall and rpcd unchanged; verify and then reload only within the approved maintenance window.'

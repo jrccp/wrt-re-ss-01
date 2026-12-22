@@ -1,4 +1,4 @@
-name: USB/IP same-name production candidate validation
+name: USB/IP same-name candidate (mandatory maintenance coordinator)
 on:
   push:
     branches: [usbip-control-production-candidate]

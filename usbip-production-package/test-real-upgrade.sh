@@ -1,7 +1,7 @@
 #!/bin/bash
 # Disposable package solver + chroot fixtures, never the host package DB.
 set -euo pipefail
-apk="$1"; candidate="$2"; key="$3"; pub="$4"
+apk="$1"; candidate="$2"; key="$3"; pub="$4"; bundle="$5"
 d="$(mktemp -d)"
 trap 'sudo rm -rf -- "$d"' EXIT
 mkdir -p "$d/repo" "$d/old/etc/nftables.d" "$d/empty"
@@ -14,27 +14,39 @@ for n in luci-base rpcd firewall4 usbip-client usbip-server flock ip-full jshn j
  sudo "$apk" mkpkg --compat 3.0.0_pre1 --sign-key "$key" --info "name:$n" --info version:1.0-r1 --info arch:noarch --output "$d/repo/$n.apk"
 done
 root="$d/root"
-mkdir -p "$root/bin" "$root/proc/net" "$root/etc/apk/keys" "$root/var/run"
+mkdir -p "$root/bin" "$root/sbin" "$root/proc/net" "$root/etc/apk/keys" "$root/etc/config" "$root/var/run" "$root/tmp"
 cp "$(command -v busybox)" "$root/bin/busybox"
-for n in sh sha256sum cut awk pidof; do ln -s busybox "$root/bin/$n"; done
+for n in sh sha256sum cut awk pidof mktemp cp cmp rm rmdir mkdir; do ln -s busybox "$root/bin/$n"; done
 touch "$root/proc/net/tcp" "$root/proc/net/tcp6"
+cp "$apk" "$root/sbin/apk"
+# This fixture verifies the coordinator and actual APK transaction; on hardware
+# flock is the installed util-linux dependency. Keep fixture locking isolated.
+printf '#!/bin/sh\nexit 0\n' > "$root/bin/flock"
+chmod 755 "$root/bin/flock"
+cp "$candidate" "$root/tmp/candidate.apk"
+cp "$pub" "$root/tmp/key.pub"
+cp "$bundle/maintenance-install.sh" "$bundle/preflight.sh" "$root/tmp/"
+printf 'config server\n' > "$root/etc/config/usbipd"
+upgrade(){ sudo chroot "$root" /bin/sh /tmp/maintenance-install.sh --apply-maintenance /tmp/candidate.apk /tmp/key.pub /tmp/preflight.sh; }
 cp "$pub" "$root/etc/apk/keys/"
 ap() { sudo "$apk" --root "$root" --arch noarch --no-network --repositories-file /dev/null "$@"; }
 ap add --initdb "$d/repo/"*.apk
 p="$root/etc/nftables.d/90-usbip-control.nft"
 test -f "$p"
 touch "$root/var/run/usbip-control.state"
-if ap add "$candidate"; then echo "active export upgrade unexpectedly allowed"; exit 1; fi
+if upgrade; then echo "active export upgrade unexpectedly allowed"; exit 1; fi
 test -f "$p"; test ! -e "$root/etc/nftables.d/92-usbip-control-v3.nft"
 rm -f "$root/var/run/usbip-control.state"
 printf '# custom\n' | sudo tee -a "$p"
-if ap add "$candidate"; then echo "custom guard upgrade unexpectedly allowed"; exit 1; fi
+if upgrade; then echo "custom guard upgrade unexpectedly allowed"; exit 1; fi
 grep -Fx '# custom' "$p"
 test ! -e "$root/etc/nftables.d/92-usbip-control-v3.nft"
 sudo cp "$d/old/etc/nftables.d/90-usbip-control.nft" "$p"
-ap add "$candidate"
+upgrade
 test ! -e "$p"
 test -f "$root/etc/nftables.d/92-usbip-control-v3.nft"
 test ! -e "$root/etc/rc.d"
 test -x "$root/usr/libexec/rpcd/usbip-control"
-echo 'PASS: real isolated same-name package transaction: active and custom refused without replacing rules; stock allowed, default empty new guard'
+cmp "$d/old/etc/nftables.d/90-usbip-control.nft" "$root"/etc/usbip-control-migration/before-upgrade.*/90-usbip-control.nft
+cmp "$root/etc/config/usbipd" "$root"/etc/usbip-control-migration/before-upgrade.*/usbipd
+echo 'PASS: actual same-name APK via mandatory coordinator: active/custom denied; stock guard and config backed up before replacement'
