@@ -32,7 +32,7 @@ const run=async()=>{
     assert.equal(share.disabled,false);
     walk(tree,n=>n.tag==='input'&&n.attrs.placeholder==='10.10.10.1/24').value=' 10.10.10.1/24 ';
     await share.attrs.click();
-    assert.deepEqual(calls.find(x=>x[0]==='share'),['share',['1-2','10.10.10.1/24','br-lan','direct','','','single']]);
+    assert.deepEqual(calls.find(x=>x[0]==='share'),['share',['1-2','10.10.10.1/24','','direct','','','single']]);
     const locked=allowed.render({...result,guarded:false});
     assert.equal(walk(locked,n=>n.tag==='button'&&n.children[0]==='共享此设备（30分钟）').disabled,true);
     console.log('PASS: LuCI component wiring, read-only mode and disabled safety state (DOM fixture)');

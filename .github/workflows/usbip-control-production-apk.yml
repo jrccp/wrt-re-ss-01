@@ -1,0 +1,58 @@
+name: USB/IP same-name production candidate validation
+on:
+  push:
+    branches: [usbip-control-production-candidate]
+    paths:
+      - 'usbip-production-package/**'
+      - '.github/workflows/usbip-control-production-apk.yml'
+permissions:
+  contents: read
+jobs:
+  ui-test-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch exact verified apk-tools static and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apk-host"
+          cd "$RUNNER_TEMP/apk-host"
+          curl -fSsL --retry 3 https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.13-r0.apk -o apk-tools-static.apk
+          echo '69bed81c8fb0912e5fd0e069804d148dfcca6f00cc004b50c87cf68246a7461f  apk-tools-static.apk' | sha256sum -c -
+          python3 - <<'PY'
+          import zlib, tarfile, io
+          from pathlib import Path
+          raw=Path('apk-tools-static.apk').read_bytes()
+          for i in range(3):
+           z=zlib.decompressobj(31); data=z.decompress(raw); z.flush(); raw=z.unused_data
+           if i==2:
+            with tarfile.open(fileobj=io.BytesIO(data)) as t:
+             m=t.getmember('sbin/apk.static'); assert m.isfile()
+             p=Path('apk.static');p.write_bytes(t.extractfile(m).read());p.chmod(0o755)
+          PY
+          echo 'dbfa64e758e9e79ffdfa227d4f66d5010afd01cedbcc7a6521fbc17c8c5ec55a  apk.static' | sha256sum -c -
+          echo "APK_BIN=$RUNNER_TEMP/apk-host/apk.static" >> "$GITHUB_ENV"
+      - name: Verify routed review logic
+        working-directory: review-usbip-control
+        run: |
+          python3 tests/check.py
+          node tests/check-view.js
+          sh tests/rollback.sh
+          sh tests/routed-scope.sh
+          sh tests/trusted-interface.sh
+          bash ../usbip-production-package/test-preflight.sh
+          command -v nft >/dev/null || { sudo apt-get update && sudo apt-get install -y nftables; }
+          sudo bash tests/firewall-netns.sh
+          sudo bash tests/routed-netns.sh
+      - name: Package and verify non-activating payload
+        run: |
+          bash usbip-production-package/build.sh "$RUNNER_TEMP/usbip-reviewed"
+      - name: Upload candidate APK, key and metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: usbip-control-production-candidate-0.2.0-r3
+          path: ${{ runner.temp }}/usbip-reviewed/
+          if-no-files-found: error
+          retention-days: 7

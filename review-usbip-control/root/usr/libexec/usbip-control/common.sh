@@ -24,29 +24,58 @@ cidr_subset() {
  awk -v a="$1" -v b="$2" 'function num(s,x){split(s,x,/[.\/]/);return ((x[1]*256+x[2])*256+x[3])*256+x[4]}
  BEGIN{split(a,x,"/");split(b,y,"/");v=2^(32-y[2]); exit !(x[2]>=y[2] && int(num(a)/v)==int(num(b)/v))}'
 }
-verified_scope() {
- case "$iface" in br-lan) setname=usbip_control_lan;; br18) setname=usbip_control_vlan18;; *) return 1;; esac
- normalized="$(normalize_cidr "$peer")" || return 1
- local addr subnet
- addr="$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '$3=="inet"{print $4}')" || return 1
- subnet="$(normalize_cidr "$addr")" || return 1
- [ "$iface" != br18 ] || [ "$subnet" = 10.10.18.0/24 ] || return 1
- cidr_subset "$normalized" "$subnet" || return 1
- ip -4 route show dev "$iface" scope link | awk -v n="$subnet" '$1==n && $0 !~ / via / {ok=1} END{exit !ok}'
+# Explicit logical network, never derive trust solely from private addressing.
+# Device mapping must be active netifd and exactly one non-NAT local zone.
+scope_iface() {
+ local net z name networks devices input count=0 hw d fw
+ net="$iface"
+ case "$net" in ''|*[!A-Za-z0-9_]*|wan|wan[0-9]*|wan_*|wwan*|guest*|loopback) return 1;; esac
+ [ "$(uci -q get "network.$net")" = interface ] || return 1
+ hw="$(ubus call "network.interface.$net" status 2>/dev/null | jsonfilter -e '@.l3_device')" || return 1
+ case "$hw" in ''|*[!A-Za-z0-9_.-]*|lo|wan|wwan*) return 1;; esac
+ [ "$(printf '%s' "$hw" | wc -c)" -le 15 ] || return 1
+ fw="$(uci -q show firewall)" || return 1
+ for z in $(printf '%s\n' "$fw" | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+  networks="$(uci -q get "firewall.$z.network")" || networks=''
+  devices="$(uci -q get "firewall.$z.device")" || devices=''
+  case " $networks " in *" $net "*)
+   name="$(uci -q get "firewall.$z.name")" || return 1
+   case "$name" in ''|wan*|wwan*|guest*|public*) return 1;; esac
+   [ -z "$devices" ] || return 1
+   [ -z "$(uci -q get "firewall.$z.subnet")" ] || return 1
+   input="$(uci -q get "firewall.$z.input")" || return 1
+   [ "$input" = ACCEPT ] || return 1
+   case "$(uci -q get "firewall.$z.masq")" in ''|0) ;; *) return 1;; esac
+   case "$(uci -q get "firewall.$z.masq6")" in ''|0) ;; *) return 1;; esac
+   count=$((count+1))
+  ;; *)
+   for d in $devices; do
+    case "$d" in "$hw"|*[!A-Za-z0-9_.-]*) return 1;; esac
+   done
+  ;; esac
+ done
+ [ "$count" = 1 ] || return 1
+ ingress="$hw"; setname=usbip_control_v3_scopes
 }
-# Routing mode deliberately accepts an exact static prefix route only. No probes,
-# default route, routing rules, more-specific exceptions, or NAT fallback.
-route_scope() {
- local addr subnet gw dest other rules routes route count line
- case "$iface" in br-lan) setname=usbip_control_routed_lan;; br18) setname=usbip_control_routed_vlan18;; *) return 1;; esac
+scope_destination() {
+ scope_iface || return 1
  normalized="$(normalize_cidr "$peer")" || return 1
- gw="$(normalize_cidr "$gateway/32")" || return 1
- dest="$(normalize_cidr "$destination/32")" || return 1
- addr="$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null | awk '$3=="inet"{print $4}')" || return 1
+ normalize_cidr "$destination/32" >/dev/null || return 1
+ local addr
+ addr="$(ip -4 -o addr show dev "$ingress" scope global 2>/dev/null | awk -v d="$destination" '$3=="inet"{split($4,a,"/"); if(a[1]==d)print $4}')" || return 1
  subnet="$(normalize_cidr "$addr")" || return 1
- [ "$iface" != br18 ] || [ "$subnet" = 10.10.18.0/24 ] || return 1
- [ "${addr%/*}" = "$destination" ] && [ "$gateway" != "$destination" ] && [ "$gw" != "${subnet%/*}/32" ] || return 1
- cidr_subset "$gw" "$subnet" || return 1
+ scope_element="\"$ingress\" . $normalized . $destination"
+}
+verified_scope() {
+ local subnet
+ scope_destination && cidr_subset "$normalized" "$subnet" || return 1
+ ip -4 route show dev "$ingress" scope link | awk -v n="$subnet" '$1==n && $0 !~ / via / {ok=1} END{exit !ok}'
+}
+route_scope() {
+ local subnet gw other rules routes route count line best=-1 bits chosen='' type=''
+ scope_destination || return 1
+ gw="$(normalize_cidr "$gateway/32")" || return 1
+ [ "$gateway" != "$destination" ] && [ "$gw" != "${subnet%/*}/32" ] && cidr_subset "$gw" "$subnet" || return 1
  ! cidr_subset "$normalized" "$subnet" && ! cidr_subset "$subnet" "$normalized" || return 1
  rules="$(ip -4 rule show 2>/dev/null)" || return 1
  printf '%s\n' "$rules" | awk 'NR==1&&$1=="0:"&&$2=="from"&&$3=="all"&&$4=="lookup"&&$5=="local"&&NF==5{ok++}
@@ -58,26 +87,35 @@ route_scope() {
  while IFS= read -r line; do
   [ -n "$line" ] || continue
   set -- $line
-  case "$1" in default) continue;; blackhole|unreachable|prohibit|throw) shift;; esac
-  route="$1"; case "$route" in */*) ;; *) route="$route/32";; esac
-  other="$(normalize_cidr "$route")" || continue
-  if [ "$other" = "$normalized" ]; then
-   [ "$#" -ge 5 ] && [ "$2" = via ] && [ "$3" = "$gateway" ] && [ "$4" = dev ] && [ "$5" = "$iface" ] || return 1
-   case " $line " in *" nexthop "*|*" linkdown "*|*" encap "*) return 1;; esac
-   count=$((count+1))
-  elif cidr_subset "$other" "$normalized"; then return 1
+  type=unicast
+  case "$1" in blackhole|unreachable|prohibit|throw) type="$1"; shift;; esac
+  route="$1"
+  if [ "$route" = default ]; then bits=0
+  else
+   case "$route" in */*) ;; *) route="$route/32";; esac
+   other="$(normalize_cidr "$route")" || continue
+   if cidr_subset "$normalized" "$other"; then bits="$(printf '%s' "$other" | cut -d/ -f2)"
+   elif cidr_subset "$other" "$normalized"; then return 1
+   else continue
+   fi
+  fi
+  [ "$bits" -ge "$best" ] || continue
+  if [ "$bits" -gt "$best" ]; then best="$bits"; count=0; fi
+  count=$((count+1))
+  chosen=invalid
+  if [ "$type" = unicast ] && [ "$#" -ge 5 ] && [ "$2" = via ] && [ "$3" = "$gateway" ] && [ "$4" = dev ] && [ "$5" = "$ingress" ]; then
+   case " $line " in *" nexthop "*|*" linkdown "*|*" encap "*|*" nhid "*) ;; *) chosen=trusted;; esac
   fi
  done <<ROUTES
 $routes
 ROUTES
- [ "$count" = 1 ] || return 1
- # Kernel route lookup, not traffic. The next hop itself must be directly reachable.
- ip -4 route get "$gateway" 2>/dev/null | awk -v i="$iface" 'NR==1 && $0 !~ / via / && $1 !~ /^(local|broadcast|unreachable)$/ {for(n=1;n<NF;n++)if($n=="dev"&&$(n+1)==i)ok=1} END{exit !ok}' || return 1
- scope_element="$normalized . $destination"
+ [ "$count" = 1 ] && [ "$chosen" = trusted ] || return 1
+ # Default-only paths require this explicitly chosen local gateway and no conflict.
+ ip -4 route get "$gateway" 2>/dev/null | awk -v i="$ingress" 'NR==1 && $0 !~ / via / && $1 !~ /^(local|broadcast|unreachable)$/ {for(n=1;n<NF;n++)if($n=="dev"&&$(n+1)==i)ok=1} END{exit !ok}'
 }
 select_scope() {
  case "${mode:-direct}" in
- direct) verified_scope && scope_element="$normalized";;
+ direct) verified_scope;;
  routed) route_scope;;
  *) return 1;;
  esac

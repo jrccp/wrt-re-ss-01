@@ -7,3 +7,5 @@ start_service() {
  procd_set_param respawn 3600 1 5
  procd_close_instance
 }
+
+boot() { return 0; }

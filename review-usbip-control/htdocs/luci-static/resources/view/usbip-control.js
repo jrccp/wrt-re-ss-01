@@ -42,11 +42,7 @@ return view.extend({
 	render(state) {
 		const write = typeof L.hasViewPermission === 'function' && L.hasViewPermission();
 		const peer = textField('允许访问的私有 IPv4 网段（CIDR）', '10.10.10.1/24');
-        const iface = E('select', {'class':'cbi-input-select'}, [
-            E('option', {value:'br-lan'}, ['管理 LAN（br-lan）']),
-            E('option', {value:'br18'}, ['VLAN18（br18 / 10.10.18.0/24）'])
-        ]);
-        iface.value='br-lan';
+        const iface = textField('受信逻辑接口（网络 → 接口的名称）', '例如 lan');
         const mode = E('select', {'class':'cbi-input-select'}, [
           E('option',{value:'direct'},['直连内网']),
           E('option',{value:'routed'},['经 OPNsense 路由（实验）'])
@@ -57,8 +53,8 @@ return view.extend({
           E('option',{value:'chosen'},['全部已选内网（最多 8 段）'])
         ]);
         selection.value='single';
-        const gateway = textField('OPNsense 下一跳（仅路由模式）','例如 10.10.10.1');
-        const destination = textField('231 本机 USB/IP 目标地址（仅路由模式）','例如 10.10.10.231');
+        const gateway = textField('OPNsense 下一跳（仅路由模式）','例如 10.77.1.1');
+        const destination = textField('本机 USB/IP 目标地址（直连与路由都要填写）','例如 10.77.1.200');
 
 		const remote = textField(_('Trusted remote LAN host'), '192.168.1.30', 'decimal');
 		const remoteId = textField(_('Remote device ID'), '1-2');
@@ -97,8 +93,8 @@ return view.extend({
 					E('td', { 'class': 'td' }, [device.id]),
 					E('td', { 'class': 'td' }, [device.label]),
 					E('td', { 'class': 'td' }, [device.eligible
-						? button('共享此设备（30分钟）', () => action('share', [device.id, peer.field.value.trim(), iface.value, mode.value, gateway.field.value.trim(), destination.field.value.trim(), selection.value]), disabled)
-						: '不可共享：存储、Hub、已绑定或不符合设备条件'])
+						? button('共享此设备（30分钟）', () => action('share', [device.id, peer.field.value.trim(), iface.field.value.trim(), mode.value, gateway.field.value.trim(), destination.field.value.trim(), selection.value]), disabled)
+						: '仅支持纯打印设备；p910nd占用、已绑定、存储、Wi-Fi及Hub不可共享'])
 				]));
 			}
 			ports.textContent = data?.ports || _('No virtual ports reported.');
@@ -110,7 +106,7 @@ return view.extend({
 			E('p', {}, [_('USB/IP has no built-in encryption or client authentication. Use only on a trusted LAN.')]),
 			section(_('Share a local USB device'),
 				'服务默认关闭；启动后访问仍关闭。每次仅共享一个设备和一个网段，授权最长30分钟。',
-				E('div', {}, [backend, status, layout(start, stop, release), E('p',{},['10.10.10.1/24 会归一为 10.10.10.0/24；0.0.0.0/24、公网和 /0 不允许。启用服务不等于共享。']),layout(mode,iface,selection,peer.label),layout(gateway.label,destination.label),E('p',{},['路由模式仅匹配保留原始地址、明确反向路由及指定目标地址的连接。不更改 OPNsense 授权或 NAT。全部已选：用英文逗号分隔同一接口、同一模式下已明确批准的多个 CIDR；没有整网通配。']),table])),
+				E('div', {}, [backend, status, layout(start, stop, release), E('p',{},['10.10.10.1/24 会归一为 10.10.10.0/24；0.0.0.0/24、公网和 /0 不允许。启用服务不等于共享。']),layout(mode,iface.label,selection,peer.label),layout(gateway.label,destination.label),E('p',{},['路由模式仅匹配保留原始地址、明确反向路由及指定目标地址的连接。不更改 OPNsense 授权或 NAT。全部已选：用英文逗号分隔同一接口、同一模式下已明确批准的多个 CIDR；没有整网通配。']),table])),
 			section(_('Connect to a remote USB device'),
 				_('List a trusted LAN host, then enter a device ID and attach it. No network discovery or automatic attachment.'),
 				E('div', {}, [layout(remote.label, button(_('List remote devices'), () => action('remote', [remote.field.value.trim()], result => {

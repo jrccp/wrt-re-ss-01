@@ -1,24 +1,21 @@
 # SPDX-License-Identifier: MIT
 guard_ready() {
  local rules
+ if nft list chain inet "$table" usbip_control_input >/dev/null 2>&1 ||
+    nft list chain inet "$table" usbip_control_v2_input >/dev/null 2>&1 ||
+    nft list chain inet "$table" usbip_control_review_input >/dev/null 2>&1; then return 1; fi
  rules="$(nft list chain inet "$table" "$guard" 2>/dev/null)" || return 1
- printf '%s\n' "$rules" | grep -qF 'iifname "br-lan" ip saddr @usbip_control_lan tcp dport 3240 return' &&
- printf '%s\n' "$rules" | grep -qF 'iifname "br18" ip saddr @usbip_control_vlan18 tcp dport 3240 return' &&
- printf '%s\n' "$rules" | grep -qF 'iifname "br-lan" ip saddr . ip daddr @usbip_control_routed_lan tcp dport 3240 return' &&
- printf '%s\n' "$rules" | grep -qF 'iifname "br18" ip saddr . ip daddr @usbip_control_routed_vlan18 tcp dport 3240 return' &&
- printf '%s\n' "$rules" | grep -qE '^[[:space:]]*tcp dport 3240 drop([[:space:]]|$)' &&
- nft list set inet "$table" usbip_control_lan >/dev/null 2>&1 &&
- nft list set inet "$table" usbip_control_vlan18 >/dev/null 2>&1 &&
- nft list set inet "$table" usbip_control_routed_lan >/dev/null 2>&1 &&
- nft list set inet "$table" usbip_control_routed_vlan18 >/dev/null 2>&1
+ printf '%s\n' "$rules" | awk '
+ {gsub(/^[ \t]+|[ \t]+$/,"")}
+ /^table inet fw4 *\{/ || /^chain usbip_control_v3_input *\{/ || /^\}$/ || /^$/ {next}
+ {++n}
+ n==1 && ($0=="type filter hook input priority -10; policy accept;" || $0=="type filter hook input priority filter - 10; policy accept;") {ok++}
+ n==2 && $0=="iifname . ip saddr . ip daddr @usbip_control_v3_scopes tcp dport 3240 return" {ok++}
+ n==3 && $0=="tcp dport 3240 drop" {ok++}
+ END{exit !(n==3&&ok==3)}' &&
+ nft list set inet "$table" usbip_control_v3_scopes >/dev/null 2>&1
 }
-guard_close() {
- local set failed=0
- for set in usbip_control_lan usbip_control_vlan18 usbip_control_routed_lan usbip_control_routed_vlan18; do
-  nft flush set inet "$table" "$set" >/dev/null 2>&1 || failed=1
- done
- [ "$failed" = 0 ]
-}
+guard_close() { nft flush set inet "$table" usbip_control_v3_scopes >/dev/null 2>&1; }
 native_ready() {
 	# Do not rewrite an existing service or its startup settings.
 	[ "$(uci -q show usbipd | grep -c '=server$')" = 1 ] &&
@@ -36,12 +33,14 @@ local_device() {
 		[ "$(cat "/sys/bus/usb/devices/$1/bDeviceClass" 2>/dev/null)" = 00 ] &&
 		[ "$(cat "/sys/bus/usb/devices/$1/bNumConfigurations" 2>/dev/null)" = 1 ]
 }
-storage_device() {
-	local p
-	for p in /sys/bus/usb/devices/"$1":*/bInterfaceClass; do
-		[ "$(cat "$p" 2>/dev/null)" = 08 ] && return 0
-	done
-	return 1
+printer_available() {
+ local p count=0
+ pidof p910nd >/dev/null 2>&1 && return 1
+ for p in /sys/bus/usb/devices/"$1":*/bInterfaceClass; do
+  [ -r "$p" ] && [ "$(cat "$p")" = 07 ] || return 1
+  count=$((count+1))
+ done
+ [ "$count" -gt 0 ]
 }
 native_started() {
 	local i=0
@@ -60,7 +59,7 @@ watchdog_running() {
  done
  return 1
 }
-listener() { awk '$2 ~ /:0CA8$/ && $4=="0A"{found=1} END{exit !found}' /proc/net/tcp; }
+listener() { awk '$2 ~ /:0CA8$/ && $4=="0A"{found=1} END{exit !found}' /proc/net/tcp /proc/net/tcp6; }
 owned_release() {
  local bus
  [ -f "$state" ] || return 0
@@ -89,13 +88,13 @@ control_start() {
 }
 control_share() {
  guard_ready && native_ready && watchdog_running && [ -f "$state.service" ] && native_started && listener || fail "服务或防火墙未就绪"
- grant_plan || fail "地址、接口或精确反向路由不匹配；未开放访问"
- local_device "$bus" && ! storage_device "$bus" && ! is_bound "$bus" || fail "设备不可共享"
+ grant_plan || fail "地址、信任区、接口或反向路径不匹配；未开放访问"
+ local_device "$bus" && printer_available "$bus" && ! is_bound "$bus" || fail "只允许纯打印设备；若 p910nd 在运行或设备已占用则拒绝"
  [ ! -e "$state" ] || fail "请先释放当前设备"
  for p in /sys/bus/usb/drivers/usbip-host/*; do [ -L "$p" ] && valid_bus "${p##*/}" && fail "已有其他设备被绑定"; done
  guard_close || fail "无法关闭访问规则"
  printf '%s\n' "$bus" > "$state" || fail "记录失败"
- printf '%s %s %s %s %s %s\n' "$iface" "$normalized" "${mode:-direct}" "${gateway:--}" "${destination:--}" "${selection:-single}" > "$state.scope" || { owned_release; fail "记录失败"; }
+ printf '%s %s %s %s %s %s %s\n' "$iface" "$normalized" "${mode:-direct}" "${gateway:--}" "${destination:--}" "${selection:-single}" "$ingress" > "$state.scope" || { owned_release; fail "记录失败"; }
  if ! timeout 8 usbip bind -b "$bus" >/dev/null 2>&1 || ! is_bound "$bus" ||
     ! nft add element inet "$table" "$setname" "{ $grant_elements }" >/dev/null 2>&1; then
    guard_close || :; owned_release || owned_stop || :; fail "共享失败，已尝试清理"

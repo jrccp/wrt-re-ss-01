@@ -1,6 +1,6 @@
 #!/bin/sh
 state=/var/run/usbip-control.state
-table=fw4; guard=usbip_control_input
+table=fw4; guard=usbip_control_v3_input
 . /usr/libexec/usbip-control/common.sh
 . /usr/libexec/usbip-control/server.sh
 while :; do
@@ -13,8 +13,8 @@ while :; do
    exit 0
   fi
   [ -f "$state" ] || exit 0
-  read -r iface peer mode gateway destination selection < "$state.scope" || { owned_stop || :; exit 0; }
-  if ! grant_plan || ! nft list set inet "$table" "$setname" 2>/dev/null | grep -q 'elements[[:space:]]*='; then
+  read -r iface peer mode gateway destination selection expected_if < "$state.scope" || { owned_stop || :; exit 0; }
+  if ! printer_available "$(cat "$state")" || ! grant_plan || [ "$ingress" != "$expected_if" ] || ! nft list set inet "$table" "$setname" 2>/dev/null | grep -q 'elements[[:space:]]*='; then
    guard_close || { owned_stop || :; exit 0; }
    owned_release || owned_stop || :
   fi

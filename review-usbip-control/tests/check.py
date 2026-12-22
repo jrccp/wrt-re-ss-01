@@ -48,10 +48,11 @@ reject normalize_cidr '10.1.1.1/24; x'
 pass cidr_subset 10.10.18.64/28 10.10.18.0/24
 reject cidr_subset 10.10.0.0/16 10.10.18.0/24
 reject cidr_subset 10.10.19.0/24 10.10.18.0/24
-ip() { case "$*" in "-4 -o addr show dev br18 scope global") echo '10: br18 inet 10.10.18.1/24 scope global br18';; "-4 route show dev br18 scope link") echo '10.10.18.0/24 proto kernel scope link';; *) return 1;; esac; }
-iface=br18; peer=10.10.18.9/24; pass verified_scope
-peer=10.10.10.1/24; reject verified_scope
-iface=wan0; peer=10.10.18.1/24; reject verified_scope
+scope_iface(){ ingress=br18; setname=usbip_control_v3_scopes; [ "$iface" = example_vlan ]; }
+ip() { case "$*" in "-4 -o addr show dev br18 scope global") echo '10: br18 inet 10.77.18.1/24 scope global br18';; "-4 route show dev br18 scope link") echo '10.77.18.0/24 proto kernel scope link';; *) return 1;; esac; }
+iface=example_vlan; peer=10.77.18.9/24; destination=10.77.18.1; pass verified_scope
+peer=10.77.10.1/24; reject verified_scope
+iface=wan0; peer=10.77.18.1/24; reject verified_scope
 pass valid_bus 1-2.3
 reject valid_bus '1-2;true'
 reject valid_bus '1-2

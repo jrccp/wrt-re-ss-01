@@ -4,7 +4,7 @@
 state=/var/run/usbip-control.state
 setname=usbip_control_peers
 table=fw4
-guard=usbip_control_input
+guard=usbip_control_v3_input
 . /usr/libexec/usbip-control/common.sh
 . /usr/libexec/usbip-control/server.sh
 . /usr/libexec/usbip-control/client.sh
