@@ -25,11 +25,12 @@ with tempfile.TemporaryDirectory() as t:
     original={path:(root/path).read_text() for path in PINS}
     new=dict(original)
     h="src/include/datastorage.h"
-    new[h]=once(new[h],"    char hostname[HOST_NAME_MAX]; // (1)","    char hostname[HOST_NAME_MAX]; // (1)\n    char owner_id[18];\n    bool owner_local;\n    bool owner_ambiguous;")
+    new[h]=once(new[h],"    char hostname[HOST_NAME_MAX]; // (1)","    char hostname[HOST_NAME_MAX]; // (1)\n    char owner_id[18];\n    uint8_t owner_local;\n    uint8_t owner_ambiguous;")
     h="src/include/msghandler.h"
     new[h]=once(new[h],"int parse_to_clients(struct blob_attr* msg);","int parse_to_clients(struct blob_attr* msg);\nint parse_to_clients_local(struct blob_attr* msg);\nvoid jrccp_get_owner_id(char owner[18]);")
     h="src/utils/msghandler.c"
     s=new[h]
+    s=once(s,"#include <libubus.h>","#include <libubus.h>\n#include <stdio.h>")
     s=once(s,"    CLIENT_TABLE_HOSTNAME,","    CLIENT_TABLE_HOSTNAME,\n    CLIENT_TABLE_OWNER,")
     s=once(s,'        [CLIENT_TABLE_HOSTNAME] = {.name = "hostname", .type = BLOBMSG_TYPE_STRING},','        [CLIENT_TABLE_HOSTNAME] = {.name = "hostname", .type = BLOBMSG_TYPE_STRING},\n        [CLIENT_TABLE_OWNER] = {.name = "jrccp_owner_id", .type = BLOBMSG_TYPE_STRING},')
     s=once(s,"int parse_to_clients(struct blob_attr* msg) {",'''/* Owner ID is physical LAN MAC; fail closed if absent. Never accept local provenance from a peer. */
