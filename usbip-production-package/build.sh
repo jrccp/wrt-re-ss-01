@@ -52,4 +52,5 @@ if "$apk" --keys-dir "$tmp/empty" --no-network verify "$f"; then exit 8; fi
 "$apk" --keys-dir "$out/keys" --no-network adbdump "$f" > "$out/apk-metadata.txt"
 "$apk" --keys-dir "$out/keys" --no-network extract --no-chown --destination "$tmp/extracted" "$f"
 diff -r "$tmp/stage" "$tmp/extracted"
+bash usbip-production-package/test-real-upgrade.sh "$apk" "$f" "$tmp/private.pem" "$out/keys/usbip-control-production-r3.pem.pub"
 ( cd "$out"; wc -c *.apk keys/*.pub; sha256sum *.apk keys/*.pub > SHA256SUMS.txt; cat SHA256SUMS.txt )
