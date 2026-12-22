@@ -47,6 +47,9 @@ test ! -e "$p"
 test -f "$root/etc/nftables.d/92-usbip-control-v3.nft"
 test ! -e "$root/etc/rc.d"
 test -x "$root/usr/libexec/rpcd/usbip-control"
-cmp "$d/old/etc/nftables.d/90-usbip-control.nft" "$root"/etc/usbip-control-migration/before-upgrade.*/90-usbip-control.nft
-cmp "$root/etc/config/usbipd" "$root"/etc/usbip-control-migration/before-upgrade.*/usbipd
+backup="$(sudo find "$root/etc/usbip-control-migration" -mindepth 1 -maxdepth 1 -type d -name 'before-upgrade.*')"
+test -n "$backup"
+test "$(sudo stat -c '%U:%a' "$backup")" = root:700
+sudo cmp "$d/old/etc/nftables.d/90-usbip-control.nft" "$backup/90-usbip-control.nft"
+sudo cmp "$root/etc/config/usbipd" "$backup/usbipd"
 echo 'PASS: actual same-name APK via mandatory coordinator: active/custom denied; stock guard and config backed up before replacement'
