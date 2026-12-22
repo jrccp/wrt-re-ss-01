@@ -1,15 +1,14 @@
 name: RE-SS-01 6.18.67 full AP RPC repair + multi-dial + DAWN (jrccp)
 on:
   push:
-    branches: [build/231-rpcd-multidial-dawn]
+    branches: [build/231-full-fixes-20261223]
     paths: ['.github/workflows/build-re-ss-01-rpcd-multidial-dawn-6.18.67.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
-  cancel-in-progress: >-
-    ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build: preserve failed-package serial diagnostics on current formal workflow' }}
+  cancel-in-progress: false
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -36,6 +35,16 @@ jobs:
           ref: c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
           persist-credentials: false
           path: dawn-source
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 68a9dc41c6c0fbe07103f68ad2d9dbe6ee0b3507
+          persist-credentials: false
+          path: dawn-r4-source
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: a6e2317026541164fc79059862157016cd5244f4
+          persist-credentials: false
+          path: usbip-r3-source
       - name: Verify isolated multi-dial package before building
         shell: bash
         working-directory: multidial-source/packages/luci-app-jrccp-multidial
@@ -45,19 +54,28 @@ jobs:
           node --check htdocs/luci-static/resources/view/jrccp-multidial/index.js
           node tests/test_view.js
           python3 tests/test_mock.py
-      - name: Verify MIT source and packet tests before building
+      - name: Verify USB/IP r3 routed source and packet tests before building
         shell: bash
         run: |
-          if [ ! -f usbip-control-source-0.1-preflight.zip ]; then
-            base64 --decode usbip-control-source-0.1-preflight.zip.b64 > usbip-control-source-0.1-preflight.zip
-          fi
-          printf '%s  %s\n' 95f4f41961e464bc05aea379703e1d45f3986f9dc714bd354e6324519c121b51 usbip-control-source-0.1-preflight.zip | sha256sum -c
-          unzip -q usbip-control-source-0.1-preflight.zip 'packages/*' -d "$RUNNER_TEMP/usbip-package"
-          cd "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
+          set -euo pipefail
+          test "$(git -C usbip-r3-source rev-parse HEAD)" = a6e2317026541164fc79059862157016cd5244f4
+          cd usbip-r3-source/review-usbip-control
           python3 tests/check.py
           node tests/check-view.js
+          sh tests/rollback.sh
+          sh tests/routed-scope.sh
+          sh tests/trusted-interface.sh
+          bash ../usbip-production-package/test-preflight.sh
           command -v nft >/dev/null || (sudo apt-get update && sudo apt-get install -y nftables)
           sudo bash tests/firewall-netns.sh
+          sudo bash tests/routed-netns.sh
+          stage="$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
+          mkdir -p "$stage"
+          cp -a root htdocs po LICENSE "$stage/"
+          mv "$stage/root/etc/nftables.d/90-usbip-control.nft" "$stage/root/etc/nftables.d/92-usbip-control-v3.nft"
+          test ! -e "$stage/root/etc/rc.d"
+          test ! -e "$stage/root/etc/config"
+          find "$stage/root/usr/libexec" "$stage/root/etc/init.d" -type f -exec sh -n {} \;
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: wood543/wrt_release
@@ -184,6 +202,14 @@ jobs:
           python3 "$GITHUB_WORKSPACE/fixes/rpcd-fd-leak-20261221.py" "$PWD"
           test "$(git -C "$GITHUB_WORKSPACE/dawn-source" rev-parse HEAD)" = c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
           python3 "$GITHUB_WORKSPACE/dawn-source/scripts/dawn-strict-candidate.py" feeds/packages | tee "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          test "$(git -C "$GITHUB_WORKSPACE/dawn-r4-source" rev-parse HEAD)" = 68a9dc41c6c0fbe07103f68ad2d9dbe6ee0b3507
+          test "$(git -C feeds/packages rev-parse HEAD)" = 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-ubus-discovery.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-physical-owner.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=4/' feeds/packages/net/dawn/Makefile
+          sed -i "s/option kicking '1'/option kicking '0'/" feeds/packages/net/dawn/files/dawn.config
+          grep -F "option kicking '0'" feeds/packages/net/dawn/files/dawn.config
           cp feeds/packages/net/dawn/files/dawn.config "$RUNNER_TEMP/DAWN-FACTORY.txt"
           # Distinct discovery name only on fresh factory generation, not retained settings.
           python3 - <<'AP_HOST'
@@ -277,8 +303,8 @@ jobs:
           include $(TOPDIR)/rules.mk
 
           PKG_NAME:=luci-app-usbip-control
-          PKG_VERSION:=0.1.0
-          PKG_RELEASE:=1
+          PKG_VERSION:=0.2.0
+          PKG_RELEASE:=3
           PKG_LICENSE:=MIT
           PKG_LICENSE_FILES:=LICENSE
           PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
@@ -290,7 +316,7 @@ jobs:
             CATEGORY:=LuCI
             SUBMENU:=3. Applications
             TITLE:=USB/IP control center
-            DEPENDS:=+luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full
+            DEPENDS:=+luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full +jshn +jsonfilter
             PKGARCH:=all
           endef
 
@@ -307,7 +333,7 @@ jobs:
           	$(INSTALL_DIR) $(1)/www
           	$(CP) ./htdocs/. $(1)/www/
           	$(CP) ./root/. $(1)/
-          	chmod 0755 $(1)/usr/libexec/rpcd/usbip-control
+          	chmod 0755 $(1)/usr/libexec/rpcd/usbip-control $(1)/usr/libexec/usbip-control/watchdog.sh $(1)/etc/init.d/usbip-control-watchdog
           endef
 
           $(eval $(call BuildPackage,luci-app-usbip-control))
@@ -325,10 +351,100 @@ jobs:
           printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > feeds/packages/net/usbip/files/usbipd.conf
           install -d files/etc/uci-defaults
           find package feeds files -name '90-usbip-autobind' -type f -print -delete
-          printf '#!/bin/sh\n/etc/init.d/usbipd disable\n' > files/etc/uci-defaults/99-usbip-control-no-boot
+          printf '#!/bin/sh\n/etc/init.d/usbipd disable\n/etc/init.d/usbip-control-watchdog disable\n' > files/etc/uci-defaults/99-usbip-control-no-boot
           chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
           sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
           printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
+          # SMB is fail-closed pending per-device ACL + mount configuration; never copy live settings.
+          python3 - <<'SMB_GUARD'
+          from pathlib import Path
+          p=Path('feeds/packages/net/samba4/files/samba.init')
+          s=p.read_text()
+          marker='start_service() {\n\tinit_config\n'
+          assert s.count(marker)==1
+          guard="""start_service() {
+          	init_config
+          	# Explicit expected mount UUID/type/path and approved configuration hashes.
+          	/usr/libexec/jrccp-smb-guard || {
+          		logger -p daemon.err -t samba4-server 'Share guard not authorized or mount/ACL mismatch; refusing startup'
+          		return 1
+          	}
+          """
+          p.write_text(s.replace(marker,guard))
+          SMB_GUARD
+          install -d files/usr/libexec
+          cat > files/usr/libexec/jrccp-smb-guard <<'SMB_GUARD_SH'
+          #!/bin/sh
+          set -eu
+          # Private values remain in per-device UCI, never in the image.
+          uuid="$(uci -q get jrccp_smb_guard.share.uuid)"
+          target="$(uci -q get jrccp_smb_guard.share.mount)"
+          type="$(uci -q get jrccp_smb_guard.share.fstype)"
+          config_hash="$(uci -q get jrccp_smb_guard.share.config_sha256)"
+          acl_hash="$(uci -q get jrccp_smb_guard.share.acl_sha256)"
+          case "$target" in /mnt/*) ;; *) exit 1;; esac
+          case "$target" in *[!A-Za-z0-9_./-]*|*/../*|*/./*|*/) exit 1;; esac
+          test "$(readlink -f "$target")" = "$target"
+          case "$type" in ext4|f2fs|xfs|btrfs) ;; *) exit 1;; esac
+          case "$uuid" in ''|*[!A-Fa-f0-9-]*) exit 1;; esac
+          case "$config_hash$acl_hash" in *[!a-f0-9]*) exit 1;; esac
+          test "${#config_hash}" = 64 && test "${#acl_hash}" = 64 || exit 1
+          # Exact mount point, type, and actual block device; an overlay parent never qualifies.
+          source="$(awk -v p="$target" -v t="$type" '$2==p && $3==t {n++; dev=$1} END {if(n==1)print dev;else exit 1}' /proc/mounts)"
+          case "$source" in /dev/*) ;; *) exit 1;; esac
+          test -b "$source"
+          block info "$source" | awk -v u="$uuid" -v t="$type" 'index($0,"UUID=\"" u "\"") && index($0,"TYPE=\"" t "\""){n++} END {exit n!=1}'
+          # Hash pins bind the actual config and administrator-managed ACL drop-in.
+          test -f /etc/samba/smb.conf && test -f /etc/nftables.d/93-jrccp-smb-guard.nft
+          test "$(sha256sum /etc/samba/smb.conf | cut -d' ' -f1)" = "$config_hash"
+          test "$(sha256sum /etc/nftables.d/93-jrccp-smb-guard.nft | cut -d' ' -f1)" = "$acl_hash"
+          # Do not support unpinned nested includes or config-path substitution.
+          if grep -Ei '^[[:space:]]*(include|config file)[[:space:]]*=' /etc/samba/smb.conf; then exit 1; fi
+          live_hash="$(uci -q get jrccp_smb_guard.share.live_acl_sha256)"
+          live_acl="$(nft -s list chain inet fw4 jrccp_smb_vlan_guard)"
+          test "$(printf '%s\n' "$live_acl" | sha256sum | cut -d' ' -f1)" = "$live_hash"
+          effective="$(testparm -s /etc/samba/smb.conf 2>/dev/null)"
+          # Require exactly two explicit disk shares under the verified volume, both
+          # with explicit allow lists and ALL deny fallback; no root override.
+          printf '%s\n' "$effective" | awk -v root="$target" '
+            function trim(x){sub(/^[ \t]+/,"",x);sub(/[ \t]+$/,"",x);return x}
+            /^\[/ { sec=tolower($0); if(sec!="[global]"&&sec!="[share]"&&sec!="[public]")bad=1; if(sec=="[share]"||sec=="[public]")count[sec]++; next }
+            /=/ {i=index($0,"="); k=tolower(trim(substr($0,1,i-1))); v=trim(substr($0,i+1))
+             if(k=="force user"||k=="force group") {if(tolower(v)=="root"||v=="0")bad=1}
+             if((k=="wide links"||k=="follow symlinks")&&tolower(v)=="yes")bad=1
+             if(sec=="[share]"||sec=="[public]"){
+              if(k=="path") path[sec]=v
+              if(k=="hosts allow") allow[sec]=v
+              if(k=="hosts deny") deny[sec]=toupper(v)
+             }
+            }
+            END {exit !(bad==0&&count["[share]"]==1&&count["[public]"]==1&&path["[share]"]==root&&path["[public]"]==root "/Public"&&allow["[share]"]!=""&&allow["[public]"]!=""&&allow["[share]"]!=allow["[public]"]&&deny["[share]"]=="ALL"&&deny["[public]"]=="ALL")}'
+          test -d "$target/Public" && test "$(readlink -f "$target/Public")" = "$target/Public" || exit 1
+          SMB_GUARD_SH
+          install -d files/usr/share/jrccp
+          cat > files/usr/share/jrccp/SMB-GUARD.txt <<'SMB_DOC'
+          RE-SS-01 SMB activation must be reviewed locally; no private policy is preloaded.
+          Restore network and wireless configuration separately for each AP. No DNS or WiFi reset is applied.
+          Prepare the two explicit Samba shares Share and Public beneath the real mounted filesystem; no forced root and no nested includes.
+          Review the complete management/business per-source ACL and firewall ingress/source/destination rules first.
+          The dedicated firewall file is /etc/nftables.d/93-jrccp-smb-guard.nft with chain inet fw4 jrccp_smb_vlan_guard.
+          Set UCI jrccp_smb_guard.share fields uuid, mount, fstype, config_sha256, acl_sha256, live_acl_sha256 only after reviewing UUID and both policies.
+          Hash the live chain from printf '%s\n' "$(nft -s list chain inet fw4 jrccp_smb_vlan_guard)" (not a policy generator).
+          The guard validates the exact mount rather than creating directories or formatting media.
+          A missing/mismatched pin deliberately prevents SMB startup. No automatic authorization or restoration of private ACL.
+          Existing custom include needs manual flattening/review before approval; do not bypass the guard.
+          A real reboot, missing disk/wrong disk and cross-VLAN access test remain required. Do not flash the active router without backup and maintenance.
+          SMB_DOC
+          chmod 0755 files/usr/libexec/jrccp-smb-guard
+          sh -n files/usr/libexec/jrccp-smb-guard
+          sh -n feeds/packages/net/samba4/files/samba.init
+          # Verify the exact runtime guard entrypoint rejects missing policy before any mount lookup.
+          if bash -c 'uci(){ return 1; }; export -f uci; bash files/usr/libexec/jrccp-smb-guard'; then
+            echo '::error::SMB guard accepted missing policy'
+            exit 1
+          fi
+          # Missing explicit UCI policy is a deliberate safe default.
+          grep -F '/usr/libexec/jrccp-smb-guard ||' feeds/packages/net/samba4/files/samba.init
           source_list=files/etc/apk/repositories.d/distfeeds.list
           install -d "$(dirname "$source_list")"
           printf '# Official ImmortalWrt userland only; kernel modules must match this firmware build.\n' > "$source_list"
@@ -420,7 +536,7 @@ jobs:
           $(eval $(call BuildPackage,luci-app-jrccp-multidial))
           MULTIDIAL_MK
           # The user wants a full image, not a split userland package plan.
-          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue dae luci-app-daede kmod-xdp-sockets-diag luci-app-jrccp-multidial kmod-macvlan kmod-pppoe ppp ppp-mod-pppoe luci-proto-ppp'
+          builtin='lucky luci-app-lucky luci-light luci-theme-vantage luci-app-firewall firewall4 uhttpd openwrt-keyring luci-app-usbip-control usbip-client usbip-server kmod-usbip kmod-usbip-client kmod-usbip-server luci-app-omcproxy omcproxy luci-app-ttyd ttyd luci-app-statistics collectd collectd-mod-cpu collectd-mod-memory collectd-mod-load collectd-mod-interface collectd-mod-rrdtool luci-app-cupsd luci-app-p910nd p910nd luci-app-samba4 samba4-server block-mount luci-app-dawn dawn umdns luci-app-diskman luci-app-autoreboot luci-app-vlmcsd vlmcsd luci-app-nikki nikki luci-app-honk honk vmlinux-btf v2ray-geoip v2ray-geosite printer-support usbip wsdd2 luci-i18n-dawn-zh-cn luci-i18n-p910nd-zh-cn luci-lib-daeuniverse luci-i18n-daeuniverse-zh-cn rrdtool1 kmod-usb-printer luci-app-vantage luci-i18n-firewall-zh-cn luci-app-emmc-health kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue dae luci-app-daede kmod-xdp-sockets-diag luci-app-jrccp-multidial kmod-macvlan kmod-pppoe ppp ppp-mod-pppoe luci-proto-ppp'
           separate=''
           if ! grep -Fxq KEEP "$RUNNER_TEMP/lucky-selection"; then
             builtin="$(printf '%s\n' $builtin | grep -vxE 'lucky|luci-app-lucky|luci-i18n-lucky-zh-cn' | xargs)"
@@ -560,7 +676,7 @@ jobs:
               n=0
               for i,line in enumerate(lines):
                   if '$(call prepare_rootfs,' in line and a in line:
-                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd samba4 wsdd2 dae daed)')
+                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd usbip-control-watchdog samba4 wsdd2 dae daed)')
                       n+=1
               assert n==count,(path,n)
               p.write_text(''.join(lines))
@@ -847,13 +963,17 @@ jobs:
           printf '%s\n' 94e565c18c76c97f1fb49e74c84be8ba1eb7b150 > "$fw/MULTIDIAL.lock"
           # Compare actual installed LuCI USB/IP assets/ACL/RPC/firewall to reviewed source.
           src="$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
-          paths='www/luci-static/resources/view/usbip-control.js usr/share/luci/menu.d/luci-app-usbip-control.json usr/share/rpcd/acl.d/luci-app-usbip-control.json usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/server.sh'
+          paths='www/luci-static/resources/view/usbip-control.js usr/share/luci/menu.d/luci-app-usbip-control.json usr/share/rpcd/acl.d/luci-app-usbip-control.json usr/libexec/rpcd/usbip-control etc/nftables.d/92-usbip-control-v3.nft etc/init.d/usbip-control-watchdog usr/libexec/usbip-control/watchdog.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/server.sh'
           for p in $paths; do
             case "$p" in www/*) source="htdocs/${p#www/}";; *) source="root/$p";; esac
             unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/usbip-asset"
             cmp "$RUNNER_TEMP/usbip-asset" "$src/$source"
             printf 'MATCH %s\n' "$p" >> "$fw/USBIP-FRONTEND.txt"
           done
+          unsquashfs -cat "$rootfs" usr/libexec/jrccp-smb-guard > "$RUNNER_TEMP/smb-guard-image"
+          cmp "$RUNNER_TEMP/smb-guard-image" files/usr/libexec/jrccp-smb-guard
+          unsquashfs -cat "$rootfs" etc/init.d/samba4 > "$RUNNER_TEMP/samba-init-image"
+          grep -F '/usr/libexec/jrccp-smb-guard ||' "$RUNNER_TEMP/samba-init-image"
           unsquashfs -cat "$rootfs" etc/config/dae > "$RUNNER_TEMP/dae-default"
           grep -F "option enabled '0'" "$RUNNER_TEMP/dae-default"
           unsquashfs -cat "$rootfs" etc/config/daede > "$RUNNER_TEMP/daede-default"
@@ -869,10 +989,10 @@ jobs:
           if grep -E '^[[:space:]]*[^#].*(/kmods/|/targets/)' "$fw/REPOSITORIES.txt"; then exit 1; fi
           unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
           grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           # Verify links from an unambiguous path-only listing (verbose listings contain link targets).
           unsquashfs -ll "$rootfs" > "$RUNNER_TEMP/full-root-links.txt"
-          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
+          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
           grep -E 'squashfs-root/etc/rc.d/S[0-9]+ttyd( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
           unsquashfs -cat "$rootfs" bin/config_generate > "$RUNNER_TEMP/config_generate"
           grep -F '192.168.7.1' "$RUNNER_TEMP/config_generate"
@@ -905,7 +1025,11 @@ jobs:
           cmp "$fw/DAWN-FACTORY.txt" "$RUNNER_TEMP/DAWN-FACTORY.txt"
           grep -E 'squashfs-root/etc/rc.d/S[0-9]+dawn( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
           grep -E 'squashfs-root/etc/rc.d/S[0-9]+umdns( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
-          grep -F "option kicking '1'" "$fw/DAWN-FACTORY.txt"
+          grep -F "option kicking '0'" "$fw/DAWN-FACTORY.txt"
+          unsquashfs -cat "$rootfs" usr/sbin/dawn > "$RUNNER_TEMP/dawn-image"
+          strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'jrccp_owner_id'
+          strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'hostapd.*'
+          if grep -E 'squashfs-root/etc/nftables.d/90-usbip-control.nft$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           grep -F "option tcp_local '1'" "$fw/DAWN-FACTORY.txt"
           unsquashfs -cat "$rootfs" etc/config/ttyd > "$RUNNER_TEMP/ttyd-default"
           grep -F "option interface '@lan'" "$RUNNER_TEMP/ttyd-default"
