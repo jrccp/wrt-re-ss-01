@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: dawn-ubus-discovery-apk-candidate
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -43,8 +43,9 @@ jobs:
           ./scripts/feeds install -a -p packages
           python3 ../strict-source/scripts/dawn-strict-candidate.py feeds/packages | tee "$RUNNER_TEMP/dawn-strict.log"
           python3 ../scripts/dawn-ubus-discovery.py feeds/packages | tee "$RUNNER_TEMP/dawn-discovery.log"
+          python3 ../scripts/dawn-physical-owner.py feeds/packages | tee "$RUNNER_TEMP/dawn-owner.log"
           grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
-          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=2/' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=3/' feeds/packages/net/dawn/Makefile
           cat > .config <<'CONFIG'
           CONFIG_TARGET_qualcommax=y
           CONFIG_TARGET_qualcommax_ipq60xx=y
@@ -73,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          mapfile -t apks < <(find bin/packages -type f -name 'dawn-2026.11.28~d5bdd2ef-r2.apk')
+          mapfile -t apks < <(find bin/packages -type f -name 'dawn-2026.11.28~d5bdd2ef-r3.apk')
           test "${#apks[@]}" -eq 1
           out="$GITHUB_WORKSPACE/dawn-candidate"
           mkdir -p "$out"
@@ -83,7 +84,7 @@ jobs:
           "$apk" --keys-dir "$out" --no-network verify "$out/"*.apk
           "$apk" adbdump "$out/"*.apk > "$out/APK-METADATA.txt"
           grep -F 'aarch64_cortex-a53' "$out/APK-METADATA.txt"
-          grep -F '2026.11.28~d5bdd2ef-r2' "$out/APK-METADATA.txt"
+          grep -F '2026.11.28~d5bdd2ef-r3' "$out/APK-METADATA.txt"
           grep -F 'libubus' "$out/APK-METADATA.txt"
           mapfile -t bins < <(find build_dir/target-* -type f -path '*/ipkg-aarch64_cortex-a53/dawn/usr/sbin/dawn')
           test "${#bins[@]}" -eq 1
@@ -91,7 +92,8 @@ jobs:
           grep -F AArch64 "$out/ELF-HEADER.txt"
           readelf -d "${bins[0]}" > "$out/ELF-NEEDED.txt"
           strings "${bins[0]}" | grep -Fx 'hostapd.*'
-          cp "$RUNNER_TEMP/dawn-strict.log" "$RUNNER_TEMP/dawn-discovery.log" "$out/"
+          strings "${bins[0]}" | grep -Fx 'jrccp_owner_id'
+          cp "$RUNNER_TEMP/dawn-strict.log" "$RUNNER_TEMP/dawn-discovery.log" "$RUNNER_TEMP/dawn-owner.log" "$out/"
           cp feeds/packages/net/dawn/patches/*jrccp*.patch "$out/"
           printf '%s\n' 'Candidate only; new independent package signing public key. No automatic installation. Compare dependency ABI against actual 231/232 before authorization.' > "$out/README.txt"
           printf 'ImmortalWrt 4eb6bce362234263724705f2a3461b3cc3f3d4f9\npackages 1b1c520da8b5249c6c902e42bf6685c21c5e4d55\nDAWN d5bdd2efee15cb427236806b79453343a2ac6e1a\nCommit %s\nRun %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$out/BUILD-INFO.txt"
