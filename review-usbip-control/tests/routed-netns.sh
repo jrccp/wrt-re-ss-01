@@ -16,6 +16,12 @@ link bv0 "$B" op19 "$P" 10.77.19.23/24 10.77.19.1/24
 ip -n "$H" route add 10.77.18.0/24 via 10.77.10.1 dev br-lan
 ip -n "$H" route add 10.77.19.0/24 via 10.77.10.1 dev br-lan
 ip netns exec "$H" sh -c '. "$1"; scope_iface(){ ingress=br-lan; setname=usbip_control_v3_scopes; }; iface=lan; peer=10.77.18.0/24; gateway=10.77.10.1; destination=10.77.10.231; route_scope || exit 1; gateway=10.77.10.2; ! route_scope' x "$p/root/usr/libexec/usbip-control/common.sh"
+ip netns exec "$H" sh -c '. "$1"; scope_iface(){ ingress=br-lan; setname=usbip_control_v3_scopes; }; iface=lan; peer=10.77.18.23/32; gateway=10.77.10.1; destination=10.77.10.231; route_scope || exit 1; gateway=10.77.10.2; ! route_scope' x "$p/root/usr/libexec/usbip-control/common.sh"
+ip -n "$H" route del 10.77.18.0/24
+ip -n "$H" route add default via 10.77.10.1 dev br-lan
+ip netns exec "$H" sh -c '. "$1"; scope_iface(){ ingress=br-lan; setname=usbip_control_v3_scopes; }; iface=lan; peer=10.77.18.23/32; gateway=10.77.10.1; destination=10.77.10.231; route_scope || exit 1; gateway=10.77.10.2; ! route_scope' x "$p/root/usr/libexec/usbip-control/common.sh"
+ip -n "$H" route del default
+ip -n "$H" route add 10.77.18.0/24 via 10.77.10.1 dev br-lan
 ip -n "$H" addr add 10.77.10.232/24 dev br-lan
 ip -n "$A" route add default via 10.77.18.1
 ip -n "$B" route add default via 10.77.19.1

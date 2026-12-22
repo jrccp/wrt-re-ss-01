@@ -4,20 +4,23 @@
 set -eu
 [ "$#" -eq 4 ] && [ "$1" = --apply-maintenance ] || { echo 'Maintenance approval and three verified files are required.' >&2; exit 2; }
 [ "$(id -u)" = 0 ] || exit 77
-apk_file="$2"; pub="$3"; pre="$4"
+umask 077
+d="$(mktemp -d /tmp/usbip-maintenance.XXXXXX)"
+trap 'rm -f "$d/keys/key.pub" "$d/candidate.apk" "$d/preflight.sh"; rmdir "$d/keys" "$d"' EXIT
+mkdir "$d/keys"
+cp "$2" "$d/candidate.apk"
+cp "$3" "$d/keys/key.pub"
+cp "$4" "$d/preflight.sh"
+apk_file="$d/candidate.apk"; pub="$d/keys/key.pub"; pre="$d/preflight.sh"
 digest(){ sha256sum "$1" | cut -d' ' -f1; }
 [ "$(digest "$apk_file")" = @APK_HASH@ ] || exit 76
 [ "$(digest "$pub")" = @PUB_HASH@ ] || exit 76
 [ "$(digest "$pre")" = @PRE_HASH@ ] || exit 76
-umask 077
 exec 9>/var/run/usbip-control.lock
 flock -n 9 || exit 75
-d="$(mktemp -d /tmp/usbip-maintenance.XXXXXX)"
-trap 'rm -f "$d/key.pub"; rmdir "$d"' EXIT
-cp "$pub" "$d/key.pub"
-apk --keys-dir "$d" --no-network verify "$apk_file"
+apk --keys-dir "$d/keys" --no-network verify "$apk_file"
 sh "$pre"
-apk --keys-dir "$d" --no-network add --simulate "$apk_file"
+apk --keys-dir "$d/keys" --no-network add --simulate "$apk_file"
 sh "$pre"
 old=/etc/nftables.d/90-usbip-control.nft
 cfg=/etc/config/usbipd
@@ -32,5 +35,5 @@ if [ -f "$old" ] || [ -f "$cfg" ]; then
  printf '%s\n' "Existing guard and service config backed up: $backup"
 fi
 # No daemon, rpcd, or firewall reload from this coordinator.
-apk --keys-dir "$d" --no-network add "$apk_file"
+apk --keys-dir "$d/keys" --no-network add "$apk_file"
 printf '%s\n' 'Files replaced. Active firewall and rpcd unchanged; verify and then reload only within the approved maintenance window.'
