@@ -45,7 +45,7 @@ jobs:
           python3 ../scripts/dawn-ubus-discovery.py feeds/packages | tee "$RUNNER_TEMP/dawn-discovery.log"
           python3 ../scripts/dawn-physical-owner.py feeds/packages | tee "$RUNNER_TEMP/dawn-owner.log"
           grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
-          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=3/' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=4/' feeds/packages/net/dawn/Makefile
           cat > .config <<'CONFIG'
           CONFIG_TARGET_qualcommax=y
           CONFIG_TARGET_qualcommax_ipq60xx=y
@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          mapfile -t apks < <(find bin/packages -type f -name 'dawn-2026.11.28~d5bdd2ef-r3.apk')
+          mapfile -t apks < <(find bin/packages -type f -name 'dawn-2026.11.28~d5bdd2ef-r4.apk')
           test "${#apks[@]}" -eq 1
           out="$GITHUB_WORKSPACE/dawn-candidate"
           mkdir -p "$out"
@@ -84,7 +84,7 @@ jobs:
           "$apk" --keys-dir "$out" --no-network verify "$out/"*.apk
           "$apk" adbdump "$out/"*.apk > "$out/APK-METADATA.txt"
           grep -F 'aarch64_cortex-a53' "$out/APK-METADATA.txt"
-          grep -F '2026.11.28~d5bdd2ef-r3' "$out/APK-METADATA.txt"
+          grep -F '2026.11.28~d5bdd2ef-r4' "$out/APK-METADATA.txt"
           grep -F 'libubus' "$out/APK-METADATA.txt"
           mapfile -t bins < <(find build_dir/target-* -type f -path '*/ipkg-aarch64_cortex-a53/dawn/usr/sbin/dawn')
           test "${#bins[@]}" -eq 1
