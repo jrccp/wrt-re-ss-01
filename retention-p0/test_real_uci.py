@@ -25,7 +25,14 @@ def fixture(r,tag):
  'p910nd':"config p910nd\n option enabled '1'\n option port '0'\n option bind '192.0.2.31'\n",
  'fstab':"config mount\n option uuid 'FIXTURE-UUID'\n option target '/mnt/fixture-share'\n",
  'dropbear':"config dropbear 'main'\n option DirectInterface 'management'\n option Interface 'management'\n",
- 'system':"config system\n option timezone 'UTC'\n"}
+  'system':"config system\n option timezone 'UTC'\n",
+ 'luci':"config core 'main'\n option mediaurlbase '/luci-static/bootstrap'\nconfig internal 'themes'\n option Bootstrap '/luci-static/bootstrap'\n",
+ 'honk':"config honk 'config'\n option enabled '0'\n",
+ 'daede':"config daede 'config'\n option active_backend 'dae'\n",
+ 'daed_luci':"config daed 'config'\n option active_backend 'daed'\n",
+ 'dae':"config group 'fixture'\n list filter_node 'fixture'\n",
+ 'pbr':"config pbr 'config'\n option resolver_set 'none'\n",
+ 'nikki':"config nikki 'config'\n option init '1'\nconfig mixin 'mixin'\n option api_secret 'fixture-private'\n"}
  for i,(ssid,radio,vlan) in enumerate([('TEST-MAIN','radio0','18'),('TEST-MAIN','radio1','18'),('TEST-IOT2','radio1','58'),('TEST-IOT5','radio0','58'),('TEST-QH','radio1','65'),('TEST-QH','radio0','65')]):
   cfg['wireless']+=f"config wifi-iface 'ap{i}'\n option device '{radio}'\n option mode 'ap'\n option ssid '{ssid}'\n option encryption 'psk2'\n option key 'fixture-not-private-{tag}-{i}'\n option disabled '0'\n option network 'net{vlan}'\n option macaddr '02:12:34:{tag}:00:{i:02x}'\n option mobility_domain '6501'\n option ieee80211r '1'\n option ieee80211k '1'\n option bss_transition '1'\n"
  for k,v in cfg.items():put(r,'etc/config/'+k,v)
@@ -77,6 +84,14 @@ with TemporaryDirectory() as tmp:
  ck('all six actual UCI keys deleted by old hook',all(get(old,e,f'wireless.ap{i}.key').returncode!=0 for i in range(6)))
  ck('all six actual UCI SSIDs overwritten by old hook',all(get(old,e,f'wireless.ap{i}.ssid').stdout.strip() in ('AX1800','AX1800-5G') for i in range(6)))
  ck('all six actual UCI enabled values reset by old hook',all(get(old,e,f'wireless.ap{i}.disabled').stdout.strip()=='1' for i in range(6)))
+ # Reproduce actual legacy theme and Honk hooks only in isolated local UCI/userspace.
+ oldtheme=(H/'observed/etc/uci-defaults/30_luci-theme-vantage').read_text().replace('/etc/config/vantage_theme-',str(old/'etc/config/vantage_theme-')).replace('/etc/config/vantage_theme.apk-new',str(old/'etc/config/vantage_theme.apk-new'))
+ ck('actual old image theme hook exited and selected Vantage over preexisting Bootstrap',run(old,e,oldtheme).returncode==0 and get(old,e,'luci.main.mediaurlbase').stdout.strip()=='/luci-static/vantage')
+ stub=put(old,'etc/init.d/honk',f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{old}/honk.actions"\n')
+ stub.chmod(0o700)
+ oldhonk=(H/'observed/etc/uci-defaults/90-honk-autostart').read_text().replace('/etc/init.d/honk',str(stub)).replace('/tmp/honk-autostart',str(old/'honk.tmp'))
+ ck('actual old Honk hook unconditionally enabled link despite explicit disabled UCI',run(old,e,oldhonk).returncode==0 and (old/'honk.actions').read_text().strip()=='enable' and get(old,e,'honk.config.enabled').stdout.strip()=='0')
+ ck('new boot invokes WiFi discovery only on proven fresh installation','[ "$JRCCP_BOOT_MODE" = fresh ] && [ -f /etc/board.json ] && /sbin/wifi config' in (ST/'etc/init.d/boot').read_text())
  # Two independent source fixtures stand in for distinct APs; never copy user data.
  for tag in ('21','22'):
   r=base/f'upgrade-{tag}';r.mkdir();env=fixture(r,tag);before=h(r)
@@ -100,7 +115,7 @@ with TemporaryDirectory() as tmp:
   ck(f'AP fixture {tag} archive actual BusyBox extract matches each original file',h(r)==before)
   classify=run(r,env,f'. "{HELP}"; c="$(jrccp_preinit_class "{r}")"; jrccp_preinit_note "{r}" "$c"; jrccp_boot_prepare "{r}"; echo "$JRCCP_BOOT_MODE"')
   ck(f'AP fixture {tag} classified retained with default LAN/missing wood marker',classify.stdout.strip()=='retained')
-  for n in ('991_custom_settings','992_set-wifi-uci.sh','994_disable_plugin_services.sh','99-usbip-control-no-boot','99-default-settings-chinese','90-nss-wifi-flowtable','99_firewall_nikki','90-luci-app-fullconenat-sonic','15_odhcpd','21-wireless-radio-slots'):
+  for n in ('991_custom_settings','992_set-wifi-uci.sh','994_disable_plugin_services.sh','99-usbip-control-no-boot','99-default-settings-chinese','90-nss-wifi-flowtable','99_firewall_nikki','90-luci-app-fullconenat-sonic','15_odhcpd','21-wireless-radio-slots','30_luci-theme-vantage','90-honk-autostart','90-luci-app-daede-init','90-pbr','99_init_nikki','99_migrate_nikki','995-jrccp-ap-repositories'):
    source=ST/'etc/uci-defaults'/n
    if not source.is_file():
     # V5 intentionally eliminates the old unconditionally-disabling r3 script.
@@ -113,6 +128,8 @@ with TemporaryDirectory() as tmp:
   put(r,'etc/uci-defaults/02-legacy-injection',f'touch "{r}/MUST-NOT-RUN"\n')
   put(r,'rom/etc/uci-defaults/02-legacy-injection','true\n')
   result=dispatcher(r,env)
+  ck(f'AP fixture {tag} preserved actual selected Bootstrap and no auto-add theme during same-base retention',get(r,env,'luci.main.mediaurlbase').stdout.strip()=='/luci-static/bootstrap' and get(r,env,'luci.themes.Vantage').returncode!=0)
+  ck(f'AP fixture {tag} retained proxy backend/legacy config and user policy without same-base init',get(r,env,'daede.config.active_backend').stdout.strip()=='dae' and (r/'etc/config/daed_luci').is_file() and get(r,env,'pbr.config.resolver_set').stdout.strip()=='none' and get(r,env,'nikki.mixin.api_secret').stdout.strip()=='fixture-private')
   ck(f'AP fixture {tag} exact integrated boot dispatcher runs genuine ROM migration', (r/'approved-ran').exists())
   ck(f'AP fixture {tag} untrusted old overlay script not executed, quarantined',not (r/'MUST-NOT-RUN').exists() and any((r/'etc/jrccp-retention/quarantine').rglob('entry')))
   ck(f'AP fixture {tag} all critical UCI and ACL/cron exact SHA256 unchanged after dispatch',h(r)==before)
