@@ -38,6 +38,8 @@ jrccp_resume_plan() {
     local r="$1" board="$2" plan manifest out svc state guard
     plan="$r/etc/jrccp-retention/last-service-plan.v1"
     manifest="$r/etc/jrccp-retention/service-intent.v1"
+    jrccp_restore_healthy "$r" || return 1
+    [ "$(cat "$r/etc/jrccp-retention/boot-state.v1" 2>/dev/null)" = completed ] || return 1
     [ "$(cat "$r/tmp/jrccp-boot-mode.v1" 2>/dev/null)" = retained ] || return 0
     [ "$(cat "$r/etc/jrccp-retention/service-plan-applied.v1" 2>/dev/null)" = applied ] || return 0
     [ "$(cat "$r/etc/jrccp-retention/service-resume-attempted.v1" 2>/dev/null)" != attempted ] || return 0
