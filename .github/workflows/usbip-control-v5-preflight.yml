@@ -1,0 +1,50 @@
+name: USB/IP v5 multi-device and retained-upgrade preflight
+on:
+  push:
+    branches: [usbip-control-v5-231-review]
+    paths:
+      - 'packages/luci-app-usbip-control/**'
+      - '.github/workflows/usbip-control-v5-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Install isolated protocol and firewall test tools
+        run: sudo apt-get update && sudo apt-get install -y nftables iproute2 iputils-ping
+      - name: Exact LuCI RPC ACL and shell retention tests
+        shell: bash
+        working-directory: packages/luci-app-usbip-control
+        run: |
+          set -euo pipefail
+          for f in root/usr/libexec/usbip-control/*.sh root/usr/libexec/rpcd/usbip-control root/etc/init.d/* root/etc/uci-defaults/*; do sh -n "$f"; done
+          python3 tests/test-rpc-acl.py
+          node --check htdocs/luci-static/resources/view/usbip-control.js
+          node tests/test-view.js htdocs/luci-static/resources/view/usbip-control.js
+          sh tests/test-policy.sh
+          sh tests/routed-scope.sh
+          sh tests/trusted-interface.sh
+          sh tests/test-probe.sh
+          sh tests/test-migration.sh
+      - name: Compile and exercise actual TCP USB-IP wire protocol
+        working-directory: packages/luci-app-usbip-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-production"
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror -DUSBIP_TEST src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-test"
+          if strings "$RUNNER_TEMP/gateway-production" | grep -E -- '--namespace-test|--test'; then exit 1; fi
+          python3 tests/test_gateway_fixture.py "$RUNNER_TEMP/gateway-test"
+      - name: Actual kernel namespace, nftables, routed ICMP and SNAT negative
+        working-directory: packages/luci-app-usbip-control
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo python3 tests/test-native-isolation.py "$RUNNER_TEMP/gateway-test" tests/fake-native.py
+          sudo bash tests/test-nft-netns.sh

@@ -1,0 +1,8 @@
+chain usbip_control_v4_grants {
+}
+chain usbip_control_v4_input {
+ type filter hook input priority -10; policy accept;
+ tcp dport 3240 jump usbip_control_v4_grants
+ tcp dport 3240 drop
+ tcp dport 3241 drop
+}

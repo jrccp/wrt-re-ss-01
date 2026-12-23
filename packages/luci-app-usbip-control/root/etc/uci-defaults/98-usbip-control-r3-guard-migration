@@ -1,0 +1,7 @@
+#!/bin/sh
+. /usr/libexec/usbip-control/migration.sh
+if ! migrate_usbip_r3_guard ''; then
+ logger -t usbip-control "旧 USB/IP 防火墙文件非已知版本；保留原文件且不自动开放共享"
+fi
+# Never turn on USB/IP or restore runtime sessions here.
+exit 0

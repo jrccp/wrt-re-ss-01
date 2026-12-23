@@ -1,0 +1,26 @@
+{
+  "luci-app-usbip-control": {
+    "description": "USB/IP 多设备控制",
+    "read": {
+      "ubus": {
+        "usbip-control": [
+          "status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "usbip-control": [
+          "start",
+          "share",
+          "release",
+          "stop",
+          "remote",
+          "attach",
+          "detach",
+          "probe"
+        ]
+      }
+    }
+  }
+}

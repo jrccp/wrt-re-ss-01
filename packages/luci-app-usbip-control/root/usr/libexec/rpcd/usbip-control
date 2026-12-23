@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+. /usr/share/libubox/jshn.sh
+. /usr/libexec/usbip-control/common.sh
+. /usr/libexec/usbip-control/server.sh
+. /usr/libexec/usbip-control/client.sh
+. /usr/libexec/usbip-control/diagnostics.sh
+. /usr/libexec/usbip-control/probe.sh
+case "$1:$2" in
+ list:) printf '%s\n' '{"status":{},"start":{},"share":{"bus":"string","peer":"string","iface":"string","mode":"string","gateway":"string","destination":"string","selection":"string","duration":"string","confirm":"boolean"},"release":{"bus":"string"},"stop":{},"remote":{"peer":"string","iface":"string"},"attach":{"bus":"string","peer":"string","iface":"string","confirm":"boolean"},"detach":{"port":"string","confirm":"boolean"},"probe":{"bus":"string","peer":"string"}}'; exit 0;;
+ call:status) status; exit 0;;
+ call:start|call:share|call:release|call:stop|call:remote|call:attach|call:detach|call:probe) ;;
+ *) fail "不支持此操作";;
+esac
+IFS= read -r input || [ -n "$input" ] || input='{}'
+json_load "$input" || fail "无效请求"
+for x in bus peer iface mode gateway destination selection duration port confirm; do json_get_var "$x" "$x"; done
+umask 077
+exec 9>/var/run/usbip-control-v4.lock
+flock -n 9 || fail "正在执行其他USB/IP操作，请稍后重试"
+case "$2" in
+ start) control_start;;
+ share) [ "$confirm" = 1 ] || fail "需要确认共享整个 USB 设备"; control_share;;
+ release) control_release;;
+ stop) control_stop;;
+ remote) control_remote;;
+ attach) [ "$confirm" = 1 ] || fail "需要确认导入可信设备"; control_attach;;
+ detach) [ "$confirm" = 1 ] || fail "需要确认释放虚拟接口"; control_detach;;
+ probe) control_probe;;
+esac
