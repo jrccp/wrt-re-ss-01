@@ -4,7 +4,7 @@ Use --rootfs on extracted image fixture; --build-tree expects post-Wood prepared
 Not a flash tool. New safe-service positive restoration gate is deliberately still pending.
 """
 from pathlib import Path
-import argparse,hashlib,shutil
+import argparse,hashlib,shutil,os,stat,tempfile
 P=argparse.ArgumentParser()
 P.add_argument('target',type=Path)
 P.add_argument('--build-tree',action='store_true')
@@ -23,6 +23,7 @@ CHECK={
 old={}
 for key,h in CHECK.items():
  f=BASE/key
+ if not f.is_file() or f.is_symlink():raise SystemExit("P0 patch aborted: not a regular source file "+str(f))
  b=f.read_bytes()
  if hashlib.sha256(b).hexdigest()!=h:raise SystemExit('P0 patch aborted: exact input drift at '+str(f))
  old[key]=b.decode()
@@ -173,8 +174,20 @@ new['etc/sysupgrade.conf']='''## This file contains files and directories that s
 # /etc/openvpn/
 '''
 for k,t in new.items():
- f=BASE/k; f.write_text(t)
- print('PATCH',k,hashlib.sha256(f.read_bytes()).hexdigest())
+ f=BASE/k
+ # The squashfs-extracted old hooks legitimately have 0444/0555 mode. Replace within
+ # the writable isolated staging directory, preserving old final mode and exact data.
+ # No broad chmod and no changes to the observed/original image.
+ mode=stat.S_IMODE(f.stat().st_mode)
+ fd,tmp=tempfile.mkstemp(prefix="."+f.name+".jrccp-",dir=f.parent)
+ try:
+  with os.fdopen(fd,"wb") as out:
+   out.write(t.encode("utf-8"));out.flush();os.fsync(out.fileno())
+  os.chmod(tmp,mode);os.replace(tmp,f)
+ finally:
+  if os.path.exists(tmp):os.unlink(tmp)
+ assert stat.S_IMODE(f.stat().st_mode)==mode
+ print('PATCH',k,hashlib.sha256(f.read_bytes()).hexdigest(),oct(mode))
 helper=OVER/'usr/libexec/jrccp-retention.sh'
 helper.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(H/'jrccp-retention.sh',helper);helper.chmod(0o755)
 keep=OVER/'lib/upgrade/keep.d/98-jrccp-retention';keep.parent.mkdir(parents=True,exist_ok=True)
