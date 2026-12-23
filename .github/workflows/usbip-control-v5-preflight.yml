@@ -1,7 +1,7 @@
 name: USB/IP v5 multi-device and retained-upgrade preflight
 on:
   push:
-    branches: [usbip-control-v5-231-review]
+    branches: [usbip-control-v5-231-r2]
     paths:
       - 'packages/luci-app-usbip-control/**'
       - '.github/workflows/usbip-control-v5-preflight.yml'
@@ -32,6 +32,7 @@ jobs:
           sh tests/trusted-interface.sh
           sh tests/test-probe.sh
           sh tests/test-migration.sh
+          sh tests/test-stat-readiness.sh
       - name: Compile and exercise actual TCP USB-IP wire protocol
         working-directory: packages/luci-app-usbip-control
         shell: bash
