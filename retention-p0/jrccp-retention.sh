@@ -61,6 +61,8 @@ jrccp_boot_prepare() {
          [ ! -L "$r/etc/jrccp-retention/boot-state.v1" ]; then
         JRCCP_BOOT_MODE=fresh
     fi
+    jrccp_restore_healthy "$r" || JRCCP_BOOT_MODE=retained
+    if jrccp_restore_needs_cleanup "$r"; then JRCCP_BOOT_MODE=retained; fi
     if [ "$JRCCP_BOOT_MODE" != normal ]; then
         jrccp_atomic "$r/etc/jrccp-retention/boot-state.v1" "begun-$JRCCP_BOOT_MODE" || JRCCP_BOOT_MODE=retained
     fi
@@ -76,6 +78,7 @@ jrccp_boot_finish() {
     [ "$#" -eq 0 ] || return 1
     jrccp_atomic "$r/etc/jrccp-retention/boot-state.v1" completed
 }
+jrccp_boot_incomplete() { jrccp_atomic "$1/etc/jrccp-retention/boot-state.v1" begun-retained; }
 
 jrccp_fresh_ok() {
     [ -f "$1/tmp/jrccp-boot-mode.v1" ] && [ ! -L "$1/tmp/jrccp-boot-mode.v1" ] &&
@@ -252,7 +255,7 @@ jrccp_filter_backup_list() {
       { p=normalized($0);
         if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.(\/|$)/ || p~/[[:cntrl:]]/) {bad=1;next}
         if(p~/^(etc\/(uci-defaults|init\.d|rc\.d|board\.d|hotplug\.d|rc\.button)(\/|$)|tmp(\/|$)|run(\/|$)|var\/run(\/|$)|proc(\/|$)|sys(\/|$)|dev(\/|$)|overlay(\/|$)|rom(\/|$)|bin(\/|$)|sbin(\/|$)|lib(\/|$)|usr\/(bin|sbin|lib|libexec)(\/|$)|www(\/|$))/) next;
-        if(p~/^etc\/jrccp-retention\/(service-intent\.v1|boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine(\/.*)?)$/)next;
+        if(p~/^etc\/jrccp-retention\/(service-intent\.v1|device-binding\.v1|boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|restore-state\.v1|stage-cleaned\.v1|recovery(\/.*)?|default-progress(\/.*)?|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine(\/.*)?)$/)next;
         print $0;
       } END{exit !!bad}'
 }
@@ -290,7 +293,9 @@ jrccp_validate_archive() (
         if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.?($|\/)/ || p~/[[:cntrl:]\\]/ || k>n) {bad=1;next}
         if (p~/^(bin|sbin|lib|www|tmp|run|proc|sys|dev|overlay|rom)(\/|$)|^var\/run(\/|$)|^usr\/(bin|sbin|lib|libexec)(\/|$)|^etc\/(init\.d|rc\.d|board\.d|hotplug\.d|rc\.button)(\/|$)/) bad=1;
         if(p~/^etc\/uci-defaults(\/|$)/ && !(p=="etc/uci-defaults"&&ty[k]=="d") && !(p=="etc/uci-defaults/10_disable_services"&&ty[k]=="-")) bad=1;
-        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine)(\/|$)/) bad=1;
+        if(p=="etc/jrccp-retention" || (p~/^etc\/jrccp-retention\// && p!="etc/jrccp-retention/service-intent.v1" && p!="etc/jrccp-retention/device-binding.v1")) bad=1;
+        if(p=="etc/jrccp-retention/device-binding.v1" && ty[k]!="-") bad=1;
+        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|restore-state\.v1|recovery|default-progress|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine)(\/|$)/) bad=1;
         if(ty[k]!="d" && seen[p]++) bad=1;
         # Prevent parent/child collision even if tar extraction order differs.
         if(p in types && types[p]!=ty[k]) bad=1;
@@ -307,3 +312,352 @@ jrccp_validate_archive() (
       }' "$d/types" "$d/names"
 )
 
+# Offline private same-device binding: no hostname/BSSID/user-assigned IP.
+# Require a kernel permanent physical MAC (addr_assign_type=0) and fixed board.
+# Absence/mutation/mis-enumeration blocks injection; actual early availability
+# must be checked on each target before any real flash. Not authentication.
+jrccp_capture_device_binding() (
+    local r="$1" board="$2" iface p mac digest
+    [ "$board" = jdcloud,re-ss-01 ] || return 1
+    for iface in eth0 eth1; do
+        p="$r/sys/class/net/$iface"
+        [ "$(cat "$p/addr_assign_type" 2>/dev/null)" = 0 ] || continue
+        mac="$(cat "$p/address" 2>/dev/null | tr A-F a-f)"
+        printf '%s\n' "$mac" | grep -Eq '^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$' || continue
+        [ "$mac" != 00:00:00:00:00:00 ] || continue
+        digest="$(printf '%s\n' "$board" "$iface" "$mac" | sha256sum)" || return 1
+        printf '%s\n' jrccp-device-binding-v1 "board=$board" "interface=$iface" "digest=${digest%% *}"
+        return 0
+    done
+    return 1
+)
+jrccp_validate_device_binding() {
+    local r="$1" file="$2" expected
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    expected="$(jrccp_capture_device_binding "$r" "$(cat "$r/tmp/sysinfo/board_name" 2>/dev/null)")" || return 1
+    [ "$(cat "$file")" = "$expected" ]
+}
+jrccp_archive_binding_ok() {
+    local r="$1" archive="$2" expected saved
+    expected="$(jrccp_capture_device_binding "$r" "$(cat "$r/tmp/sysinfo/board_name" 2>/dev/null)")" || return 1
+    saved="$(tar xOzf "$archive" etc/jrccp-retention/device-binding.v1)" || return 1
+    [ "$saved" = "$expected" ]
+}
+
+
+# Migration transaction: keep a root-only immutable recovery copy; never remove a unique old backup.
+# No credentials are printed; only generic state and digest are written into the reserved namespace.
+jrccp_restore_state() {
+    local r="$1" p="$1/etc/jrccp-retention/restore-state.v1"
+    [ ! -L "$p" ] || return 1
+    if [ -f "$p" ]; then cat "$p"; else printf '%s\n' absent; fi
+}
+jrccp_restore_needs_cleanup() {
+    local s
+    s="$(jrccp_restore_state "$1")" || return 0
+    case "$s" in 'verified '*) s="${s#verified }";; *) return 1;; esac
+    [ "$(cat "$1/etc/jrccp-retention/stage-cleaned.v1" 2>/dev/null)" != "$s" ]
+}
+jrccp_restore_healthy() {
+    local r="$1" s d p identity cache
+    [ ! -e "$1/tmp/jrccp-restore-hold" ] && [ ! -L "$1/tmp/jrccp-restore-hold" ] || return 1
+    s="$(jrccp_restore_state "$1")" || return 1
+    case "$s" in absent) return 0;; exported\ *) s="${s#exported }"; [ "${#s}" -eq 64 ] && case "$s" in *[!0-9a-f]*) return 1;; esac; return $?;; verified\ *) s="${s#verified }";; *) return 1;; esac
+    [ "${#s}" -eq 64 ] && case "$s" in *[!0-9a-f]*) return 1;; esac || return 1
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    for p in "$d/archive-$s.tgz" "$d/archive-$s.tar"; do
+        if [ -f "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u:%a' "$p")" = "$(id -u):600" ]; then
+            identity="$(stat -c '%i:%s:%Y' "$p")" || return 1
+            cache="$r/tmp/jrccp-restore-cache.v1"
+            # Volatile root-only proof avoids repeating the full digest four times per boot.
+            if [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(cat "$cache")" = "$s $identity" ]; then return 0; fi
+            [ "$(jrccp_archive_digest "$p")" = "$s" ] || return 1
+            jrccp_atomic "$cache" "$s $identity" || return 1
+            return 0
+        fi
+    done
+    return 1
+}
+jrccp_recovery_dir() {
+    local r="$1" base="$1/etc/jrccp-retention" d="$1/etc/jrccp-retention/recovery" p
+    for p in "$base" "$d"; do
+        if [ ! -e "$p" ] && [ ! -L "$p" ]; then (umask 077; mkdir "$p") || return 1; fi
+        [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u:%a' "$p")" = "$(id -u):700" ] || return 1
+    done
+    printf '%s\n' "$d"
+}
+jrccp_archive_digest() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    local d
+    d="$(sha256sum "$1")" || return 1
+    d="${d%% *}"
+    [ "${#d}" -eq 64 ] && case "$d" in *[!0-9a-f]*) return 1;; esac || return 1
+    printf '%s\n' "$d"
+}
+jrccp_recovery_copy() (
+    local r="$1" src="$2" format="$3" digest="$4" d dest tmp actual ext
+    case "$format" in gzip) ext=tgz;; plain) ext=tar;; *) return 1;; esac
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    dest="$d/archive-$digest.$ext"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        [ "$(stat -c '%u:%a' "$dest" 2>/dev/null)" = "$(id -u):600" ] && [ "$(jrccp_archive_digest "$dest")" = "$digest" ] || return 1
+        printf '%s\n' "$dest"; return 0
+    fi
+    umask 077
+    tmp="$(mktemp "$d/.recovery-copy.XXXXXX")" || return 1
+    # Preserve a verified separate source before any extraction. A failed copy never overwrites an existing backup.
+    if ! cat "$src" >"$tmp" || [ "$(jrccp_archive_digest "$tmp")" != "$digest" ]; then
+        # Keep incomplete own temporary copy as evidence; manual local cleanup after recovery.
+        return 1
+    fi
+    if ln "$tmp" "$dest" && [ "$(jrccp_archive_digest "$dest")" = "$digest" ]; then
+        rm -f -- "$tmp" || return 1
+        printf '%s\n' "$dest"
+        return 0
+    fi
+    return 1
+)
+jrccp_restore_capacity() (
+    local r="$1" src="$2" format="$3" phase="$4" free size needed
+    free="$(df -Pk "${r:-/}/etc" | awk 'NR==2 && $4~/^[0-9]+$/ {print $4}')" || return 1
+    case "$free" in ''|*[!0-9]*) return 1;; esac
+    if [ "$phase" = copy ]; then
+        size="$(stat -c '%s' "$src")" || return 1
+        case "$size" in ''|*[!0-9]*) return 1;; esac
+        needed=$(((size+1023)/1024+16384))
+    else
+        # Conservative temporary space: two copies of unpacked ordinary files,
+        # metadata allowance per member, plus 16MiB operational headroom.
+        set -o pipefail
+        case "$format" in
+          gzip) needed="$(tar -tvzf "$src" | awk '$3~/^[0-9]+$/ {sum+=int(($3+1023)/1024)+4;n++} $3!~/^[0-9]+$/ {bad=1} END {if(bad||!n)exit 1;printf "%.0f\n",sum*2+16384}')";;
+          plain) needed="$(tar -tvf "$src" | awk '$3~/^[0-9]+$/ {sum+=int(($3+1023)/1024)+4;n++} $3!~/^[0-9]+$/ {bad=1} END {if(bad||!n)exit 1;printf "%.0f\n",sum*2+16384}')";;
+          *) return 1;;
+        esac || return 1
+    fi
+    case "$needed" in ''|*[!0-9]*) return 1;; esac
+    [ "$free" -ge "$needed" ]
+)
+jrccp_stage_uci_check() (
+    local stage="$1" name delta
+    delta="$(mktemp -d /tmp/jrccp-uci-validate.XXXXXX)" || return 1
+    trap 'rm -rf -- "$delta"' EXIT
+    for name in network wireless firewall dhcp system dropbear dawn fstab; do
+        [ -s "$stage/etc/config/$name" ] && [ ! -L "$stage/etc/config/$name" ] || return 1
+        # Real UCI parser, no output and no commit/operation against live configuration.
+        uci -c "$stage/etc/config" -C "$delta" -P "$delta" -q show "$name" >/dev/null 2>&1 || return 1
+    done
+)
+jrccp_safe_restore_parent() (
+    local r="$1" rel="$2" base part oldifs
+    oldifs="$IFS"; IFS='/'; set -f; set -- $rel; IFS="$oldifs"
+    base="$r"
+    while [ "$#" -gt 1 ]; do
+        part="$1"; shift
+        case "$part" in ''|.|..) return 1;; esac
+        base="$base/$part"
+        [ ! -L "$base" ] && { [ ! -e "$base" ] || [ -d "$base" ]; } || return 1
+    done
+    case "$1" in ''|.|..) return 1;; esac
+    [ ! -L "$base/$1" ] && { [ ! -e "$base/$1" ] || [ -f "$base/$1" ]; }
+)
+jrccp_stage_tree_check() (
+    local stage="$1" r="$2" mode="$3" p rel n=0
+    # archive gate forbids control characters; no symlink/device/hardlink accepted.
+    [ -d "$stage" ] && [ ! -L "$stage" ] || return 1
+    local list bad
+    list="$(mktemp /tmp/jrccp-tree-list.XXXXXX)" || return 1
+    trap 'rm -f -- "$list" "$list.bad"' EXIT
+    find "$stage" \! -type d \! -type f -print >"$list.bad" || return 1
+    [ ! -s "$list.bad" ] || return 1
+    find "$stage" -type f -print >"$list" || return 1
+    [ -s "$list" ] || return 1
+    while IFS= read -r p; do
+        rel="${p#"$stage/"}"
+        [ "$rel" != "$p" ] && jrccp_safe_restore_parent "$r" "$rel" || exit 1
+        if [ "$mode" = compare ] || [ "$mode" = cleanup ]; then
+            if [ -f "$r/$rel" ] && [ ! -L "$r/$rel" ] && cmp -s "$p" "$r/$rel" &&
+               [ "$(stat -c '%u:%g:%a' "$p")" = "$(stat -c '%u:%g:%a' "$r/$rel")" ]; then continue; fi
+            [ "$mode" = cleanup ] && jrccp_known_cleanup_transition "$r" "$rel" "$p" || exit 1
+        fi
+    done < "$list"
+)
+# Declared same-base conversions only. Configuration changes outside these narrow
+# transitions keep the duplicated stage and original recovery archive for review.
+jrccp_known_cleanup_transition() (
+    local r="$1" rel="$2" old="$3" line
+    case "$rel" in
+      etc/uci-defaults/10_disable_services)
+        [ ! -e "$r/$rel" ] && [ ! -L "$r/$rel" ] &&
+        [ "$(cat "$r/etc/jrccp-retention/service-plan-applied.v1" 2>/dev/null)" = applied ] &&
+        jrccp_parse_legacy "$old" >/dev/null || return 1 ;;
+      etc/nftables.d/92-usbip-control-v3.nft)
+        [ ! -e "$r/$rel" ] && [ ! -L "$r/$rel" ] &&
+        [ "$(jrccp_archive_digest "$old")" = d9fc9c0ca99c79c3e628980894e460a6183cccc8376d5dd493cd71f9777f430a ] &&
+        [ "$(jrccp_archive_digest "$r/etc/usbip-control-legacy/92-usbip-control-v3.nft")" = d9fc9c0ca99c79c3e628980894e460a6183cccc8376d5dd493cd71f9777f430a ] &&
+        [ "$(jrccp_archive_digest "$r/etc/nftables.d/90-usbip-control.nft")" = 7bac2397fc0c5f0d3e51e9c2821f19a78fd2a65df5c422ca6b7f5c5bc818731f ] || return 1 ;;
+      etc/passwd|etc/group|etc/shadow)
+        [ -f "$r/$rel" ] && [ ! -L "$r/$rel" ] &&
+        [ "$(stat -c '%u:%g:%a' "$old")" = "$(stat -c '%u:%g:%a' "$r/$rel")" ] || return 1
+        while IFS= read -r line || [ -n "$line" ]; do
+            grep -Fxq -- "$line" "$r/$rel" || return 1
+        done < "$old" ;;
+      *) return 1 ;;
+    esac
+)
+jrccp_apply_archive_restore() (
+    local r="$1" archive="$2" format="$3" digest prior saved d stage
+    # Return 10 for a previously verified identical archive (do not replay on a second reboot).
+    digest="$(jrccp_archive_digest "$archive")" || return 1
+    prior="$(jrccp_restore_state "$r")" || return 1
+    case "$prior" in
+        "verified $digest"|"exported $digest") return 10;;
+        absent) ;;
+        *) return 1;;  # manual review of interrupted/failed/different restore; never automatically replay
+    esac
+    # Preserve source even on a malformed UCI fixture. Structural validator must still pass before extraction.
+    # Establish the secure reserved path and durable failure/pending marker before copying.
+    jrccp_recovery_dir "$r" >/dev/null || return 1
+    jrccp_atomic "$r/etc/jrccp-retention/restore-state.v1" "pending $digest" || return 1
+    jrccp_restore_capacity "$r" "$archive" "$format" copy || return 1
+    saved="$(jrccp_recovery_copy "$r" "$archive" "$format" "$digest")" || return 1
+    jrccp_validate_archive "$saved" "$format" || return 1
+    jrccp_restore_capacity "$r" "$saved" "$format" stage || return 1
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    stage="$d/stage-$digest"
+    [ ! -e "$stage" ] && [ ! -L "$stage" ] || return 1
+    (umask 077; mkdir "$stage") || return 1
+    case "$format" in
+        gzip) tar xzf "$saved" -C "$stage" || return 1;;
+        plain) tar xf "$saved" -C "$stage" || return 1;;
+    esac
+    jrccp_validate_device_binding "$r" "$stage/etc/jrccp-retention/device-binding.v1" &&
+    jrccp_stage_uci_check "$stage" && jrccp_stage_tree_check "$stage" "$r" parents || return 1
+    case "$format" in
+        gzip) tar xzf "$saved" -C "${r:-/}" || return 1;;
+        plain) tar xf "$saved" -C "${r:-/}" || return 1;;
+    esac
+    # Every unique archived regular file must round-trip in exact bytes and mode/owner before account merge/defaults.
+    jrccp_stage_tree_check "$stage" "$r" compare || return 1
+    [ "$(jrccp_archive_digest "$saved")" = "$digest" ] || return 1
+    jrccp_atomic "$r/etc/jrccp-retention/restore-state.v1" "data-verified $digest"
+)
+jrccp_mark_restore_verified() {
+    local r="$1" s hash d found=0 path
+    s="$(jrccp_restore_state "$r")" || return 1
+    case "$s" in 'data-verified '*) hash="${s#data-verified }";; *) return 1;; esac
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    for path in "$d/archive-$hash.tgz" "$d/archive-$hash.tar"; do
+        if [ -f "$path" ] && [ ! -L "$path" ] && [ "$(jrccp_archive_digest "$path")" = "$hash" ]; then found=1;fi
+    done
+    [ "$found" = 1 ] || return 1
+    jrccp_atomic "$r/etc/jrccp-retention/restore-state.v1" "verified $hash"
+}
+jrccp_hold_sensitive_off() (
+    local r="$1" svc
+    for svc in $jrccp_sensitive; do
+        if [ -x "$r/etc/init.d/$svc" ]; then "$r/etc/init.d/$svc" disable >/dev/null 2>&1 || return 1; fi
+    done
+)
+# Separate cleanup primitive: reserved stage copy only, never source archive or arbitrary path.
+# Only the NEW redundant scratch stage, after byte/UCI/default-transition validation.
+# Source and compressed rollback copy are never removed here, regardless of hardware result.
+jrccp_cleanup_verified_stage() (
+    local r="$1" digest="$2" s d stage found=0 p
+    [ "${#digest}" -eq 64 ] && case "$digest" in *[!0-9a-f]*) return 1;; esac || return 1
+    s="$(jrccp_restore_state "$r")" || return 1
+    [ "$s" = "verified $digest" ] && [ "$(cat "$r/etc/jrccp-retention/boot-state.v1" 2>/dev/null)" = completed ] || return 1
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    for p in "$d/archive-$digest.tgz" "$d/archive-$digest.tar"; do
+        [ -f "$p" ] && [ ! -L "$p" ] && [ "$(jrccp_archive_digest "$p")" = "$digest" ] && found=1
+    done
+    [ "$found" = 1 ] || return 1
+    stage="$d/stage-$digest"
+    [ -d "$stage" ] && [ ! -L "$stage" ] || return 1
+    # Refuse user configuration changes. Only declared, verified generated-file
+    # conversions and explicit account-record additions are compatible.
+    jrccp_stage_tree_check "$stage" "$r" cleanup || return 1
+    rm -rf -- "$stage" || return 1 # exact generated directory, verified duplicate; unique original remains
+    jrccp_atomic "$r/etc/jrccp-retention/stage-cleaned.v1" "$digest"
+)
+
+# Post-defaults revalidation before removing any successfully applied default.
+# Compare against staged source; only the declared transitions above may differ.
+jrccp_post_defaults_verify() {
+    local r="$1" s digest d stage
+    s="$(jrccp_restore_state "$r")" || return 1
+    case "$s" in absent|'exported '*) return 0;; esac
+    jrccp_restore_healthy "$r" || return 1
+    digest="${s#verified }"
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    stage="$d/stage-$digest"
+    if [ ! -e "$stage" ] && [ ! -L "$stage" ]; then
+        [ "$(cat "$r/etc/jrccp-retention/stage-cleaned.v1" 2>/dev/null)" = "$digest" ]; return
+    fi
+    jrccp_stage_uci_check "$r" && jrccp_stage_tree_check "$stage" "$r" cleanup
+}
+jrccp_cleanup_current_stage() {
+    local r="$1" s digest
+    s="$(jrccp_restore_state "$r")" || return 1
+    case "$s" in absent|'exported '*) return 0;; esac
+    case "$s" in 'verified '*) digest="${s#verified }";; *) return 1;; esac
+    if [ "$(cat "$r/etc/jrccp-retention/stage-cleaned.v1" 2>/dev/null)" = "$digest" ]; then return 0; fi
+    jrccp_cleanup_verified_stage "$r" "$digest"
+}
+
+# Explicit operator cleanup only after real same-device/runtime acceptance plus
+# a hash-checked separate filesystem copy. Not called by boot, not a daemon.
+# The original external backup/report remain untouched. Only the known temporary
+# device recovery copy and exact platform source are eligible, never arbitrary
+# user configuration or unique rollback data.
+jrccp_retire_recovery() (
+    local r="$1" digest="$2" external="$3" runtime_report="$4" s d localcopy src extdev
+    [ "${#digest}" -eq 64 ] && case "$digest" in *[!0-9a-f]*) return 1;; esac || return 1
+    s="$(jrccp_restore_state "$r")" || return 1
+    { [ "$s" = "verified $digest" ] || [ "$s" = "exported $digest" ]; } &&
+    [ "$(cat "$r/etc/jrccp-retention/boot-state.v1" 2>/dev/null)" = completed ] &&
+    [ "$(cat "$r/etc/jrccp-retention/stage-cleaned.v1" 2>/dev/null)" = "$digest" ] || return 1
+    # The report is an explicit operator assertion after G3/G4, never created by this helper.
+    [ -f "$runtime_report" ] && [ ! -L "$runtime_report" ] &&
+    [ "$(cat "$runtime_report")" = "verified-runtime-v1 $digest" ] || return 1
+    [ "$(jrccp_archive_digest "$external")" = "$digest" ] || return 1
+    extdev="$(stat -c '%d' "$external")" || return 1
+    d="$(jrccp_recovery_dir "$r")" || return 1
+    [ "$extdev" != "$(stat -c '%d' "$d")" ] || return 1
+    localcopy=
+    for src in "$d/archive-$digest.tgz" "$d/archive-$digest.tar"; do
+        if [ -f "$src" ] && [ ! -L "$src" ] && [ "$(jrccp_archive_digest "$src")" = "$digest" ]; then
+            [ -z "$localcopy" ] || return 1; localcopy="$src"
+        fi
+    done
+    { [ -n "$localcopy" ] || [ "$s" = "exported $digest" ]; } &&
+    [ "$(jrccp_archive_digest "$external")" = "$digest" ] || return 1
+    # Commit proof before removing temporary local copies; power loss cannot leave
+    # a new boot dependent on an archive that was already independently exported.
+    jrccp_atomic "$r/etc/jrccp-retention/restore-state.v1" "exported $digest" || return 1
+    [ -z "$localcopy" ] || rm -f -- "$localcopy" || return 1
+    for src in "$r/sysupgrade.tgz" "$r/tmp/sysupgrade.tar"; do
+        if [ -f "$src" ] && [ ! -L "$src" ] && [ "$(jrccp_archive_digest "$src")" = "$digest" ]; then rm -f -- "$src" || return 1; fi
+    done
+    rmdir "$d" 2>/dev/null || :
+)
+
+# Applied-default progress makes post-error retry idempotent without deleting scripts early.
+jrccp_default_done() {
+    local r="$1" n="$2" p="$1/etc/jrccp-retention/default-progress/$2" f="$1/etc/uci-defaults/$2" h
+    jrccp_safe_default_name "$n" && [ -f "$p" ] && [ ! -L "$p" ] || return 1
+    h="$(jrccp_archive_digest "$f")" || return 1
+    [ "$(cat "$p")" = "$h" ]
+}
+jrccp_record_default() {
+    local r="$1" n="$2" f="$1/etc/uci-defaults/$2" h
+    jrccp_safe_default_name "$n" || return 1
+    h="$(jrccp_archive_digest "$f")" || return 1
+    jrccp_atomic "$r/etc/jrccp-retention/default-progress/$n" "$h"
+}
+jrccp_forget_default_progress() {
+    local r="$1" n="$2" p="$1/etc/jrccp-retention/default-progress/$2"
+    jrccp_safe_default_name "$n" || return 1
+    if [ -f "$p" ] && [ ! -L "$p" ]; then rm -f -- "$p" || return 1; fi
+    rmdir "$r/etc/jrccp-retention/default-progress" 2>/dev/null || :
+}
