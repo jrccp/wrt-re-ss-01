@@ -2,7 +2,10 @@
 status() {
  local p id label vendor product physical state eligible reason q now saved ip
  json_init; json_add_boolean ok 1
- if guard_ready && native_init_safe; then json_add_boolean guarded 1; else json_add_boolean guarded 0; fi
+ if stat_runtime_ok; then
+  json_add_boolean stat_ready 1
+  if guard_ready && native_init_safe; then json_add_boolean guarded 1; else json_add_boolean guarded 0; fi
+ else json_add_boolean stat_ready 0; json_add_boolean guarded 0; fi
  if [ -e /etc/nftables.d/92-usbip-control-v3.nft ] || [ -L /etc/nftables.d/92-usbip-control-v3.nft ]; then json_add_boolean legacy_guard 1; else json_add_boolean legacy_guard 0; fi
  if owned; then json_add_boolean owned 1; else json_add_boolean owned 0; fi
  if service_running; then json_add_boolean running 1; else json_add_boolean running 0; fi
