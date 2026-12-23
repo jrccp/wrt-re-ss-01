@@ -1,3 +1,4 @@
+# P0 r2 trigger after verified stock metadata, per-device private binding, and local transaction/app dependency tests.
 name: RE-SS-01 6.18.67 AP P0 verified private retention + USBIP v5 r2 + DAWN r5 (CANDIDATE ONLY)
 on:
   push:
@@ -9,7 +10,7 @@ permissions:
   actions: read
 concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   independent-component-gates:
     runs-on: ubuntu-24.04
