@@ -101,7 +101,7 @@ s=once(s,'\t# update wifi config before additional ieee80211 hotplug events','''
 \t# update wifi config before additional ieee80211 hotplug events''')
 s=once(s,'\t[ -f /etc/board.json ] && /sbin/wifi config','''\t# Retained config is not a new radio discovery; preserve configured radio/BSS sections.
 \t# Unknown/partial retained settings are held for explicit migration instead of regeneration.
-\t[ "$JRCCP_BOOT_MODE" != retained ] && [ -f /etc/board.json ] && /sbin/wifi config''')
+\t[ "$JRCCP_BOOT_MODE" = fresh ] && [ -f /etc/board.json ] && /sbin/wifi config''')
 s=once(s,'\tuci_apply_defaults\n\tmigrate_luci_theme','\tuci_apply_defaults\n\t[ "$JRCCP_BOOT_MODE" = fresh ] && migrate_luci_theme')
 new[p]=s
 p='etc/init.d/custom_task';s=old[p]
