@@ -1,5 +1,5 @@
-# P0 r2 trigger after verified stock metadata, per-device private binding, and local transaction/app dependency tests.
-name: RE-SS-01 6.18.67 AP P0 verified private retention + USBIP v5 r2 + DAWN r5 (CANDIDATE ONLY)
+# R3 native upstream candidate, no bespoke retention or old-device migration.
+name: RE-SS-01 6.18.67 AP native candidate + USBIP v5 r2 + DAWN r5 (NOT FINAL)
 on:
   push:
     branches: [build/231-next-p0-r2-20261223]
@@ -94,12 +94,6 @@ jobs:
           ref: 6fafac33270e2ba27377d0dc2962b52950d45e7b
           persist-credentials: false
           path: usbip-v5-source
-      - uses: actions/download-artifact@v4
-        with:
-          name: RE-SS-01-6.18.67-LZMA-native-BTF-full-AP-candidate-not-hardware-tested
-          run-id: 51141120567
-          github-token: ${{ github.token }}
-          path: old-retention-image
       - name: Verify isolated multi-dial package before building
         shell: bash
         working-directory: multidial-source/packages/luci-app-jrccp-multidial
@@ -255,32 +249,40 @@ jobs:
           ./build.sh "$MODEL" debug
           cd action_build
           test "$(git rev-parse HEAD)" = "$IMM_REF"
-          python3 "$GITHUB_WORKSPACE/retention-p0/apply_retention.py" "$PWD" --build-tree | tee "$RUNNER_TEMP/P0-SOURCE.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/apply_guarded_resume.py" "$PWD" --build-tree | tee -a "$RUNNER_TEMP/P0-SOURCE.txt"
-          oldimage="$(find "$GITHUB_WORKSPACE/old-retention-image" -maxdepth 1 -type f -name '*sysupgrade.bin')"
-          test -n "$oldimage"
-          printf '%s  %s\n' b07f9d0d054bfcac697b98efccc7ea01ba0f53ede5050e11612e7aba4b4dfeb7 "$oldimage" | sha256sum -c
-          tar -xOf "$oldimage" sysupgrade-jdcloud_re-ss-01/root > "$RUNNER_TEMP/p0-old-rootfs"
-          test "$(stat -c %s "$RUNNER_TEMP/p0-old-rootfs")" = 93061120
-          unsquashfs -no-xattrs -d "$GITHUB_WORKSPACE/retention-p0/observed" "$RUNNER_TEMP/p0-old-rootfs" etc/uci-defaults etc/init.d/boot etc/init.d/custom_task etc/init.d/p910nd etc/init.d/wsdd2 etc/sysupgrade.conf lib/preinit/80_mount_root lib/upgrade/tar.sh sbin/sysupgrade
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_retention.py" | tee "$RUNNER_TEMP/P0-HOST.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_archive_audit.py" | tee "$RUNNER_TEMP/P0-ARCHIVE.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_resume.py" | tee "$RUNNER_TEMP/P0-RESUME.txt"
-          p0oldtarget="$RUNNER_TEMP/p0-old-target-user"
-          p0oldstage="$RUNNER_TEMP/p0-old-source-stage"
-          unsquashfs -no-xattrs -d "$p0oldtarget" "$RUNNER_TEMP/p0-old-rootfs" bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
-          cp -a "$GITHUB_WORKSPACE/retention-p0/observed" "$p0oldstage"
-          python3 "$GITHUB_WORKSPACE/retention-p0/apply_retention.py" "$p0oldstage" | tee "$RUNNER_TEMP/P0-OLD-STAGE.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/apply_guarded_resume.py" "$p0oldstage" | tee -a "$RUNNER_TEMP/P0-OLD-STAGE.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$p0oldstage" | tee "$RUNNER_TEMP/P0-OLD-TARGET.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0oldtarget" | tee "$RUNNER_TEMP/P0-OLD-RULES.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/audit_keep_paths.py" "$RUNNER_TEMP/p0-old-rootfs" --sixth | tee "$RUNNER_TEMP/P0-OLD-KEEP.txt"
-          unsquashfs -cat "$RUNNER_TEMP/p0-old-rootfs" etc/nftables.d/92-usbip-control-v3.nft > "$RUNNER_TEMP/p0-old-92-rule"
-          p0oldcore="$RUNNER_TEMP/p0-old-program-baseline"
-          unsquashfs -no-xattrs -d "$p0oldcore" "$RUNNER_TEMP/p0-old-rootfs" bin/busybox sbin/uci sbin/netifd sbin/fw4 usr/sbin/hostapd usr/sbin/wpad usr/sbin/dawn usr/sbin/smbd usr/sbin/usbipd etc/init.d/network etc/init.d/firewall etc/init.d/dawn etc/init.d/samba4 usr/libexec/usbip-control/server.sh
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_restore_transaction.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$p0oldstage" --old-stat-host-fixture --program-baseline "$p0oldcore" --external-fixture-dir /dev/shm | tee "$RUNNER_TEMP/P0-OLD-TRANSACTION.txt"
-          usbroot="$GITHUB_WORKSPACE/usbip-v5-source/packages/luci-app-usbip-control/root"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_usbip_target_migration.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$usbroot/usr/libexec/usbip-control/migration.sh" "$usbroot/usr/libexec/usbip-control/server.sh" "$RUNNER_TEMP/p0-old-92-rule" "$usbroot/etc/nftables.d/90-usbip-control.nft" --old-stat-host-fixture | tee "$RUNNER_TEMP/P0-OLD-USBIP-TARGET.txt"
+          # Exact package files, retaining target-specific ARM init and WiFi changes.
+          secure_ref=717aa637c7fd3301c0255a890b8e9b7811ab4493
+          git fetch --no-tags --depth=1 https://github.com/immortalwrt/immortalwrt.git "$secure_ref"
+          python3 - "$IMM_REF" "$secure_ref" <<'SECURITY_SOURCE'
+          import pathlib, subprocess, sys
+          base, target = sys.argv[1:]
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          assert git("rev-parse","HEAD").decode().strip() == base
+          paths = [p.decode() for p in git("diff","--name-only","-z",base,target,"--","package/network/services/dnsmasq/Makefile","package/network/services/dnsmasq/patches","package/system/procd/Makefile","package/system/ca-certificates").split(b"\0") if p]
+          assert len(paths) == 16, paths
+          def contents(ref,p):
+              result=subprocess.run(["git","show",ref+":"+p],capture_output=True)
+              return result.stdout if result.returncode == 0 else None
+          for p in paths:
+              old=contents(base,p)
+              f=pathlib.Path(p)
+              actual=f.read_bytes() if f.exists() else None
+              assert actual == old, ("unexpected pre-existing change",p)
+          for p in paths:
+              new=contents(target,p)
+              f=pathlib.Path(p)
+              if new is None:
+                  f.unlink()
+              else:
+                  f.parent.mkdir(parents=True,exist_ok=True)
+                  f.write_bytes(new)
+              assert (f.read_bytes() if f.exists() else None) == new
+              print("LOCKED",p)
+          print("ARM security subset: dnsmasq 2.93-r28, procd e9c33ebe, CA 20261130. Other ARM differences remain pending.")
+          SECURITY_SOURCE
+          test -z "$(git diff -- package/base-files/files/sbin/sysupgrade target/linux/qualcommax/base-files/lib/upgrade)"
+          git show "$IMM_REF:package/base-files/files/sbin/sysupgrade" > "$RUNNER_TEMP/native-sysupgrade"
+          sha256sum "$RUNNER_TEMP/native-sysupgrade" > "$RUNNER_TEMP/NATIVE-SYSUPGRADE.txt"
 
 
           python3 "$GITHUB_WORKSPACE/fixes/rpcd-fd-leak-20261221.py" "$PWD"
@@ -1108,55 +1110,18 @@ jobs:
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx '/etc/jrccp/dawn-roam-pairs'
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'policy_valid'
           if grep -Fx 'squashfs-root/etc/jrccp/dawn-roam-pairs' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
-          grep -E 'squashfs-root/etc/rc.d/S99jrccp-retention-resume( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
-          for p in etc/init.d/boot lib/preinit/80_mount_root sbin/sysupgrade etc/init.d/custom_task etc/sysupgrade.conf etc/uci-defaults/992_set-wifi-uci.sh etc/uci-defaults/994_disable_plugin_services.sh; do
-            unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/p0-asset"
-            cmp "$RUNNER_TEMP/p0-asset" "package/base-files/files/$p"
-            printf 'MATCH %s\n' "$p" >> "$fw/P0-IMAGE-ASSETS.txt"
-          done
-          for p in usr/libexec/jrccp-retention.sh usr/libexec/jrccp-retention-resume.sh usr/libexec/jrccp-p910nd-guard usr/libexec/jrccp-wsdd-guard etc/init.d/jrccp-retention-resume lib/upgrade/keep.d/98-jrccp-retention; do
-            unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/p0-asset"
-            cmp "$RUNNER_TEMP/p0-asset" "files/$p"
-            printf 'MATCH %s\n' "$p" >> "$fw/P0-IMAGE-ASSETS.txt"
-          done
-          for service in p910nd wsdd2; do
-            unsquashfs -cat "$rootfs" "etc/init.d/$service" > "$RUNNER_TEMP/p0-asset"
-            cmp "$RUNNER_TEMP/p0-asset" "feeds/packages/net/$service/files/$service.init"
-            printf 'MATCH %s\n' "$service" >> "$fw/P0-IMAGE-ASSETS.txt"
-          done
+          unsquashfs -cat "$rootfs" sbin/sysupgrade > "$RUNNER_TEMP/image-sysupgrade"
+          cmp "$RUNNER_TEMP/image-sysupgrade" "$RUNNER_TEMP/native-sysupgrade"
+          cp "$RUNNER_TEMP/NATIVE-SYSUPGRADE.txt" "$fw/"
+          if grep -E 'squashfs-root/(usr/libexec/jrccp-retention[^/]*|etc/init.d/jrccp-retention-resume|lib/upgrade/keep.d/98-jrccp-retention|etc/rc.d/S99jrccp-retention-resume)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
           grep -Fx 'squashfs-root/bin/ping' "$RUNNER_TEMP/re-ss-01-root-files.txt"
           grep -Fx 'squashfs-root/usr/bin/timeout' "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          p0stage="$RUNNER_TEMP/p0-new-image-files"
-          p0target="$RUNNER_TEMP/p0-new-target-user"
-          unsquashfs -no-xattrs -d "$p0stage" "$rootfs" etc/init.d/boot etc/uci-defaults
-          unsquashfs -no-xattrs -d "$p0target" "$rootfs" bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0target" "$p0stage" | tee "$fw/P0-ACTUAL-TARGET.txt"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0target" | tee "$fw/P0-GUARD-RULES.txt"
-          # Actual final image metadata and new applet execution; old target had no stat.
-          python3 "$GITHUB_WORKSPACE/retention-p0/audit_keep_paths.py" "$rootfs" | tee "$fw/P0-KEEP-METADATA.txt"
+          # Actual target BusyBox: no host ELF and no unsupported --list.
+          target="$RUNNER_TEMP/native-new-target-user"
+          unsquashfs -no-xattrs -d "$target" "$rootfs" bin/busybox lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1
+          readelf -h "$target/bin/busybox" | grep -E 'Machine:.*AArch64'
           grep -E 'squashfs-root/bin/stat( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
-          test -n "$(qemu-aarch64 -L "$p0target" "$p0target/bin/busybox" stat -c '%u:%g:%a' "$p0target")"
-          qemu-aarch64 -L "$p0oldtarget" "$p0oldtarget/bin/busybox" --list | LC_ALL=C sort > "$RUNNER_TEMP/p0-old-busybox-applets"
-          qemu-aarch64 -L "$p0target" "$p0target/bin/busybox" --list | LC_ALL=C sort > "$RUNNER_TEMP/p0-new-busybox-applets"
-          test -z "$(comm -23 "$RUNNER_TEMP/p0-old-busybox-applets" "$RUNNER_TEMP/p0-new-busybox-applets")"
-          test "$(comm -13 "$RUNNER_TEMP/p0-old-busybox-applets" "$RUNNER_TEMP/p0-new-busybox-applets")" = stat
-          {
-            printf 'BusyBox old userland bytes: %s\n' "$(stat -c %s "$p0oldtarget/bin/busybox")"
-            printf 'BusyBox new userland bytes: %s\n' "$(stat -c %s "$p0target/bin/busybox")"
-            printf 'Rootfs old bytes: 93061120\nRootfs new bytes: %s\n' "$(stat -c %s "$rootfs")"
-            printf 'Applets removed: 0\nApplets added: stat\nNo duplicate coreutils-stat; no extra test daemon; kernel FIT independently gated.\n'
-          } | tee "$fw/P0-SIZE-AND-APPLETS.txt"
-          p0newcore="$RUNNER_TEMP/p0-new-program-baseline"
-          unsquashfs -no-xattrs -d "$p0newcore" "$rootfs" bin/busybox sbin/uci sbin/netifd sbin/fw4 usr/sbin/hostapd usr/sbin/wpad usr/sbin/dawn usr/sbin/smbd usr/sbin/usbipd usr/sbin/usbip-gateway etc/init.d/network etc/init.d/firewall etc/init.d/dawn etc/init.d/samba4 usr/libexec/usbip-control/server.sh
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_restore_transaction.py" "$(command -v qemu-aarch64)" "$p0target" "$p0stage" --program-baseline "$p0newcore" --external-fixture-dir /dev/shm | tee "$fw/P0-ACTUAL-TRANSACTION.txt"
-          unsquashfs -cat "$rootfs" usr/libexec/usbip-control/migration.sh > "$RUNNER_TEMP/p0-new-usbip-migration"
-          unsquashfs -cat "$rootfs" usr/libexec/usbip-control/server.sh > "$RUNNER_TEMP/p0-new-usbip-server"
-          unsquashfs -cat "$rootfs" etc/nftables.d/90-usbip-control.nft > "$RUNNER_TEMP/p0-new-90-rule"
-          python3 "$GITHUB_WORKSPACE/retention-p0/test_usbip_target_migration.py" "$(command -v qemu-aarch64)" "$p0target" "$RUNNER_TEMP/p0-new-usbip-migration" "$RUNNER_TEMP/p0-new-usbip-server" "$RUNNER_TEMP/p0-old-92-rule" "$RUNNER_TEMP/p0-new-90-rule" | tee "$fw/P0-ACTUAL-USBIP-TARGET.txt"
-          if grep -E 'squashfs-root/(etc/jrccp-retention/recovery(/|$)|.*(/qemu-[^/]+|/retention-p0/|/test_restore_transaction\.py|/test-stat-readiness\.sh|/test_usbip_target_migration\.py|/P0-[^/]+\.txt)$)' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
-
-          cp "$RUNNER_TEMP"/P0-{SOURCE,HOST,ARCHIVE,RESUME,OLD-STAGE,OLD-TARGET,OLD-RULES,OLD-KEEP,OLD-TRANSACTION,OLD-USBIP-TARGET}.txt "$fw/"
-          printf '%s\n' 'P0 candidate only. Real same-device retained upgrade + second reboot and protected runtime/hardware gates mandatory; no production flash.' > "$fw/P0-HARDWARE-REQUIRED.txt"
+          qemu-aarch64 -L "$target" "$target/bin/busybox" stat -c '%u:%g:%a' "$target" | grep -E '^[0-9]+:[0-9]+:[0-7]+$'
           grep -F "option tcp_local '1'" "$fw/DAWN-FACTORY.txt"
           unsquashfs -cat "$rootfs" etc/config/ttyd > "$RUNNER_TEMP/ttyd-default"
           grep -F "option interface '@lan'" "$RUNNER_TEMP/ttyd-default"
@@ -1364,6 +1329,9 @@ jobs:
           assert packages['dae']=='2026.12.10-r1' and packages['luci-app-daede']=='1.17.0-r1', "Wrong daede backend/frontend versions"
           assert packages['luci-app-usbip-control']=='0.3.1-r2', 'Wrong USB/IP v5 package'
           assert 'coreutils-stat' not in packages, 'Unexpected redundant coreutils-stat'
+          assert packages['dnsmasq-full']=='2.93-r28', 'DNS security package mismatch'
+          assert packages['procd']=='2026.12.14~e9c33ebe-r1', 'procd security package mismatch'
+          assert packages['ca-bundle']=='20261130-r1', 'CA bundle mismatch'
           assert packages['dawn'].endswith('-r5'), 'Wrong DAWN r5 package'
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
@@ -1454,25 +1422,13 @@ jobs:
           retention-days: 7
 
 
-      - name: Preserve generic P0 and DAWN preflight records even on failure
+      - name: Preserve DAWN and native source records even on failure
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: RE-SS-01-P0-generic-test-records-not-flashable
+          name: RE-SS-01-native-candidate-test-records-not-flashable
           path: |
-            ${{ runner.temp }}/P0-*.txt
+            ${{ runner.temp }}/NATIVE-SYSUPGRADE.txt
             ${{ runner.temp }}/DAWN-PREFLIGHT.txt
           if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload generic private archive preparation toolbox separately from sysupgrade
-        if: success()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: RE-SS-01-private-config-preparation-tools-generic-no-device-state
-          path: |
-            retention-p0/legacy-backup-add-intent.sh
-            retention-p0/jrccp-retention.sh
-            retention-p0/audit_backup.py
-          if-no-files-found: error
           retention-days: 7
