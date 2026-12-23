@@ -1,8 +1,9 @@
 #!/bin/sh
 # RE-SS-01 generic retained-config gate. No private settings. Root="" in image.
 # Non-empty root argument is only supplied by isolated regression harness.
-jrccp_services='network firewall dnsmasq odhcpd dropbear rpcd uhttpd cron sysntpd ttyd autoreboot radius relayd qca-ppe-qos gpio_switch etherwake nss-wifi wpad packet_steering ustpd zram ubihealthd dawn umdns samba4 wsdd2 p910nd usbipd usbip-control-watchdog cupsd lucky omcproxy collectd luci_statistics dae daed honk nikki pbr miniupnpd vlmcsd appfilter oaf xl2tpd iperf3 avahi-daemon dbus usbmuxd'
-jrccp_sensitive='samba4 wsdd2 p910nd usbipd usbip-control-watchdog cupsd lucky omcproxy collectd luci_statistics dae daed honk nikki pbr miniupnpd vlmcsd appfilter oaf xl2tpd iperf3 avahi-daemon dbus usbmuxd'
+jrccp_services_v1='network firewall dnsmasq odhcpd dropbear rpcd uhttpd cron sysntpd ttyd autoreboot radius relayd qca-ppe-qos gpio_switch etherwake nss-wifi wpad packet_steering ustpd zram ubihealthd dawn umdns samba4 wsdd2 p910nd usbipd usbip-control-watchdog cupsd lucky omcproxy collectd luci_statistics dae daed honk nikki pbr miniupnpd vlmcsd appfilter oaf xl2tpd iperf3 avahi-daemon dbus usbmuxd'
+jrccp_services="$jrccp_services_v1 fstab custom_task ucitrack led log sysctl usbip-control-gateway"
+jrccp_sensitive='samba4 wsdd2 p910nd usbipd usbip-control-watchdog cupsd lucky omcproxy collectd luci_statistics dae daed honk nikki pbr miniupnpd vlmcsd appfilter oaf xl2tpd iperf3 avahi-daemon dbus usbmuxd usbip-control-gateway'
 
 jrccp_preinit_class() {
     local r="$1" found
@@ -23,7 +24,7 @@ jrccp_preinit_class() {
     fi
 }
 
-jrccp_atomic() {
+jrccp_atomic() (
     local target="$1" value="$2" tmp
     umask 077
     mkdir -p "${target%/*}" || return 1
@@ -33,7 +34,7 @@ jrccp_atomic() {
     fi
     rm -f "$tmp"
     return 1
-}
+)
 
 jrccp_preinit_note() {
     local r="$1" kind="$2"
@@ -83,7 +84,8 @@ jrccp_fresh_ok() {
 
 jrccp_factory_only() {
     case "$1" in
-      991_custom_settings|992_set-wifi-uci.sh|994_disable_plugin_services.sh|99-usbip-control-no-boot|      99-default-settings-chinese|99-default-settings|90-nss-wifi-flowtable|99_firewall_nikki|      90-luci-app-fullconenat-sonic|15_odhcpd|21-wireless-radio-slots)
+      991_custom_settings|992_set-wifi-uci.sh|994_disable_plugin_services.sh|99-usbip-control-no-boot|      99-default-settings-chinese|99-default-settings|90-nss-wifi-flowtable|99_firewall_nikki|      90-luci-app-fullconenat-sonic|15_odhcpd|21-wireless-radio-slots|\
+      30_luci-theme-vantage|90-honk-autostart|90-luci-app-daede-init|90-pbr|99_init_nikki|99_migrate_nikki|995-jrccp-ap-repositories)
         return 0 ;;
     esac
     return 1
@@ -113,7 +115,7 @@ jrccp_default_provenance() {
     [ -f "$rom" ] && [ ! -L "$rom" ] &&
     cmp -s "$live" "$rom"
 }
-jrccp_quarantine_default() {
+jrccp_quarantine_default() (
     local r="$1" name="$2" dir src
     # Name must be a basename (can contain spaces/unsafe punctuation but never traverse).
     case "$name" in ''|.|..|*/*) return 1;; esac
@@ -124,7 +126,7 @@ jrccp_quarantine_default() {
     printf '%s\n' "$name" > "$dir/name" || return 1
     mv -f -- "$src" "$dir/entry" || return 1
     [ -L "$dir/entry" ] || chmod go-rwx "$dir/entry" || return 1
-}
+)
 
 jrccp_known_service() {
     case " $jrccp_services " in *" $1 "*) return 0;; esac
@@ -136,7 +138,7 @@ jrccp_known_service() {
 jrccp_capture_manifest() {
     local r="$1" board="$2" svc state rc
     [ "$board" = jdcloud,re-ss-01 ] || return 1
-    printf '%s\n' jrccp-service-intent-v1 "board=$board"
+    printf '%s\n' jrccp-service-intent-v2 "board=$board"
     for svc in $jrccp_services; do
         if [ ! -f "$r/etc/init.d/$svc" ] || [ ! -x "$r/etc/init.d/$svc" ]; then state=absent
         else
@@ -154,9 +156,14 @@ jrccp_capture_manifest() {
 jrccp_validate_manifest() {
     local file="$1" board="$2"
     [ -f "$file" ] && [ ! -L "$file" ] || return 1
-    awk -v board="$board" -v names="$jrccp_services" '
-      BEGIN { n=split(names,a," "); ok=1 }
-      NR==1 {if($0!="jrccp-service-intent-v1") ok=0; next}
+    awk -v board="$board" -v names="$jrccp_services" -v legacy="$jrccp_services_v1" '
+      BEGIN { ok=1 }
+      NR==1 {
+        if($0=="jrccp-service-intent-v2") n=split(names,a," ");
+        else if($0=="jrccp-service-intent-v1") n=split(legacy,a," ");
+        else ok=0;
+        next
+      }
       NR==2 {if($0!="board=" board) ok=0; next}
       NR>2 { if(NR-2>n || split($0,v,"=")!=2 || v[1]!=a[NR-2] || v[2]!~/^(enabled|disabled|absent)$/) ok=0 }
       END {exit !(ok && NR==n+2)}
@@ -189,14 +196,17 @@ jrccp_plan_service_intent() {
     if [ "$manifest_ok" = 1 ] && [ "$legacy_ok" = 1 ]; then
         for svc in $jrccp_services; do
             state="$(sed -n "s/^$svc=//p" "$manifest")"
-            if printf '%s\n' "$neg" | grep -Fxq "$svc" && [ "$state" != disabled ]; then manifest_ok=0; break; fi
+            if [ -n "$state" ] && printf '%s\n' "$neg" | grep -Fxq "$svc" && [ "$state" != disabled ]; then manifest_ok=0; break; fi
         done
     fi
     for svc in $jrccp_services; do
         state=unknown
-        if [ "$manifest_ok" = 1 ]; then state="$(sed -n "s/^$svc=//p" "$manifest")"
-        elif [ "$legacy_ok" = 1 ] && printf '%s\n' "$neg" | grep -Fxq "$svc"; then state=disabled
+        if [ "$manifest_ok" = 1 ]; then
+            state="$(sed -n "s/^$svc=//p" "$manifest")"
+            [ -n "$state" ] || state=unknown
         fi
+        # A prior v1 archive has no fields newly enumerated in v2. Use only its explicit negative list.
+        if [ "$state" = unknown ] && [ "$legacy_ok" = 1 ] && printf '%s\n' "$neg" | grep -Fxq "$svc"; then state=disabled; fi
         case "$state" in
           disabled) printf '%s %s %s\n' "$svc" "$state" disable ;;
           enabled)  case " $jrccp_sensitive " in
