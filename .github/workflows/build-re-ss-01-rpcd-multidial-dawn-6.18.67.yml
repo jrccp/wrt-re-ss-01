@@ -1,11 +1,12 @@
-name: RE-SS-01 6.18.67 full AP RPC repair + multi-dial + DAWN (jrccp)
+name: RE-SS-01 6.18.67 AP retention P0 + USBIP v5 + DAWN r5 (CANDIDATE ONLY)
 on:
   push:
-    branches: [build/231-full-fixes-20261223]
+    branches: [build/231-next-p0-20261223]
     paths: ['.github/workflows/build-re-ss-01-rpcd-multidial-dawn-6.18.67.yml']
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
   cancel-in-progress: false
@@ -42,9 +43,20 @@ jobs:
           path: dawn-r4-source
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: a6e2317026541164fc79059862157016cd5244f4
+          ref: 6c8b9d064ab958230fbddb413b69105d67583c23
           persist-credentials: false
-          path: usbip-r3-source
+          path: dawn-r5-source
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 4b626e5202638c57856e8d89ecba474dc042ef4b
+          persist-credentials: false
+          path: usbip-v5-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: RE-SS-01-6.18.67-LZMA-native-BTF-full-AP-candidate-not-hardware-tested
+          run-id: 51141120567
+          github-token: ${{ github.token }}
+          path: old-retention-image
       - name: Verify isolated multi-dial package before building
         shell: bash
         working-directory: multidial-source/packages/luci-app-jrccp-multidial
@@ -54,28 +66,28 @@ jobs:
           node --check htdocs/luci-static/resources/view/jrccp-multidial/index.js
           node tests/test_view.js
           python3 tests/test_mock.py
-      - name: Verify USB/IP r3 routed source and packet tests before building
+      - name: Verify USB/IP v5 source, gateway, UI, migration and real routed probe
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C usbip-r3-source rev-parse HEAD)" = a6e2317026541164fc79059862157016cd5244f4
-          cd usbip-r3-source/review-usbip-control
-          python3 tests/check.py
-          node tests/check-view.js
-          sh tests/rollback.sh
+          test "$(git -C usbip-v5-source rev-parse HEAD)" = 4b626e5202638c57856e8d89ecba474dc042ef4b
+          sudo apt-get update && sudo apt-get install -y nftables iproute2 iputils-ping
+          cd usbip-v5-source/packages/luci-app-usbip-control
+          for f in root/usr/libexec/usbip-control/*.sh root/usr/libexec/rpcd/usbip-control root/etc/init.d/* root/etc/uci-defaults/*; do sh -n "$f"; done
+          python3 tests/test-rpc-acl.py
+          node --check htdocs/luci-static/resources/view/usbip-control.js
+          node tests/test-view.js htdocs/luci-static/resources/view/usbip-control.js
+          sh tests/test-policy.sh
           sh tests/routed-scope.sh
           sh tests/trusted-interface.sh
-          bash ../usbip-production-package/test-preflight.sh
-          command -v nft >/dev/null || (sudo apt-get update && sudo apt-get install -y nftables)
-          sudo bash tests/firewall-netns.sh
-          sudo bash tests/routed-netns.sh
-          stage="$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
-          mkdir -p "$stage"
-          cp -a root htdocs po LICENSE "$stage/"
-          mv "$stage/root/etc/nftables.d/90-usbip-control.nft" "$stage/root/etc/nftables.d/92-usbip-control-v3.nft"
-          test ! -e "$stage/root/etc/rc.d"
-          test ! -e "$stage/root/etc/config"
-          find "$stage/root/usr/libexec" "$stage/root/etc/init.d" -type f -exec sh -n {} \;
+          sh tests/test-probe.sh
+          sh tests/test-migration.sh
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-production"
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror -DUSBIP_TEST src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-test"
+          if strings "$RUNNER_TEMP/gateway-production" | grep -E -- '--namespace-test|--test'; then exit 1; fi
+          python3 tests/test_gateway_fixture.py "$RUNNER_TEMP/gateway-test"
+          sudo python3 tests/test-native-isolation.py "$RUNNER_TEMP/gateway-test" tests/fake-native.py
+          sudo bash tests/test-nft-netns.sh
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: wood543/wrt_release
@@ -199,6 +211,17 @@ jobs:
           ./build.sh "$MODEL" debug
           cd action_build
           test "$(git rev-parse HEAD)" = "$IMM_REF"
+          python3 "$GITHUB_WORKSPACE/retention-p0/apply_retention.py" "$PWD" --build-tree | tee "$RUNNER_TEMP/P0-SOURCE.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/apply_guarded_resume.py" "$PWD" --build-tree | tee -a "$RUNNER_TEMP/P0-SOURCE.txt"
+          oldimage="$(find "$GITHUB_WORKSPACE/old-retention-image" -maxdepth 1 -type f -name '*sysupgrade.bin')"
+          test -n "$oldimage"
+          printf '%s  %s\n' b07f9d0d054bfcac697b98efccc7ea01ba0f53ede5050e11612e7aba4b4dfeb7 "$oldimage" | sha256sum -c
+          tar -xOf "$oldimage" sysupgrade-jdcloud_re-ss-01/root > "$RUNNER_TEMP/p0-old-rootfs"
+          test "$(stat -c %s "$RUNNER_TEMP/p0-old-rootfs")" = 93061120
+          unsquashfs -no-xattrs -d "$GITHUB_WORKSPACE/retention-p0/observed" "$RUNNER_TEMP/p0-old-rootfs" etc/uci-defaults etc/init.d/boot etc/init.d/custom_task etc/init.d/p910nd etc/init.d/wsdd2 etc/sysupgrade.conf lib/preinit/80_mount_root lib/upgrade/tar.sh sbin/sysupgrade
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_retention.py" | tee "$RUNNER_TEMP/P0-HOST.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_archive_audit.py" | tee "$RUNNER_TEMP/P0-ARCHIVE.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_resume.py" | tee "$RUNNER_TEMP/P0-RESUME.txt"
           python3 "$GITHUB_WORKSPACE/fixes/rpcd-fd-leak-20261221.py" "$PWD"
           test "$(git -C "$GITHUB_WORKSPACE/dawn-source" rev-parse HEAD)" = c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
           python3 "$GITHUB_WORKSPACE/dawn-source/scripts/dawn-strict-candidate.py" feeds/packages | tee "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
@@ -206,8 +229,10 @@ jobs:
           test "$(git -C feeds/packages rev-parse HEAD)" = 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
           python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-ubus-discovery.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
           python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-physical-owner.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          test "$(git -C "$GITHUB_WORKSPACE/dawn-r5-source" rev-parse HEAD)" = 6c8b9d064ab958230fbddb413b69105d67583c23
+          python3 "$GITHUB_WORKSPACE/dawn-r5-source/scripts/dawn-qualified-pair.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
           grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
-          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=4/' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=5/' feeds/packages/net/dawn/Makefile
           sed -i "s/option kicking '1'/option kicking '0'/" feeds/packages/net/dawn/files/dawn.config
           grep -F "option kicking '0'" feeds/packages/net/dawn/files/dawn.config
           cp feeds/packages/net/dawn/files/dawn.config "$RUNNER_TEMP/DAWN-FACTORY.txt"
@@ -298,46 +323,11 @@ jobs:
           grep -F 'config@cp03-c2' "$RUNNER_TEMP/board.txt"
           usb_app=package/usbip-control
           test ! -e "$usb_app"
-          cp -a "$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control" "$usb_app"
-          cat > "$usb_app/Makefile" <<'USBIP_MK'
-          include $(TOPDIR)/rules.mk
-
-          PKG_NAME:=luci-app-usbip-control
-          PKG_VERSION:=0.2.0
-          PKG_RELEASE:=3
-          PKG_LICENSE:=MIT
-          PKG_LICENSE_FILES:=LICENSE
-          PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
-
-          include $(INCLUDE_DIR)/package.mk
-
-          define Package/luci-app-usbip-control
-            SECTION:=luci
-            CATEGORY:=LuCI
-            SUBMENU:=3. Applications
-            TITLE:=USB/IP control center
-            DEPENDS:=+luci-base +rpcd +firewall4 +usbip-client +usbip-server +flock +ip-full +jshn +jsonfilter
-            PKGARCH:=all
-          endef
-
-          define Build/Prepare
-          endef
-
-          define Build/Configure
-          endef
-
-          define Build/Compile
-          endef
-
-          define Package/luci-app-usbip-control/install
-          	$(INSTALL_DIR) $(1)/www
-          	$(CP) ./htdocs/. $(1)/www/
-          	$(CP) ./root/. $(1)/
-          	chmod 0755 $(1)/usr/libexec/rpcd/usbip-control $(1)/usr/libexec/usbip-control/watchdog.sh $(1)/etc/init.d/usbip-control-watchdog
-          endef
-
-          $(eval $(call BuildPackage,luci-app-usbip-control))
-          USBIP_MK
+          cp -a "$GITHUB_WORKSPACE/usbip-v5-source/packages/luci-app-usbip-control" "$usb_app"
+          grep -Fx 'PKG_VERSION:=0.3.1' "$usb_app/Makefile"
+          grep -Fx 'PKG_RELEASE:=1' "$usb_app/Makefile"
+          test -s "$usb_app/src/usbip-gateway.c"
+          test ! -e "$usb_app/root/etc/rc.d"
           test -s "$usb_app/root/usr/share/rpcd/acl.d/luci-app-usbip-control.json"
           test -s "$usb_app/root/usr/share/luci/menu.d/luci-app-usbip-control.json"
           rm -f tmp/info/.scan-packageinfo.stamp
@@ -351,8 +341,12 @@ jobs:
           printf "config server\n\toption enable '1'\n\toption port '3240'\n\toption ipv4 '1'\n\toption ipv6 '0'\n" > feeds/packages/net/usbip/files/usbipd.conf
           install -d files/etc/uci-defaults
           find package feeds files -name '90-usbip-autobind' -type f -print -delete
-          printf '#!/bin/sh\n/etc/init.d/usbipd disable\n/etc/init.d/usbip-control-watchdog disable\n' > files/etc/uci-defaults/99-usbip-control-no-boot
-          chmod 0755 files/etc/uci-defaults/99-usbip-control-no-boot
+          test ! -e files/etc/uci-defaults/99-usbip-control-no-boot
+          test -s "$usb_app/root/etc/uci-defaults/98-usbip-control-r3-guard-migration"
+          for key in KERNEL_NAMESPACES KERNEL_NET_NS; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+            printf 'CONFIG_%s=y\n' "$key" >> .config
+          done
           sed -i '/^# CONFIG_PACKAGE_luci-app-usbip-control is not set$/d; /^CONFIG_PACKAGE_luci-app-usbip-control=/d' .config
           printf '\nCONFIG_PACKAGE_luci-app-usbip-control=y\n' >> .config
           # SMB is fail-closed pending per-device ACL + mount configuration; never copy live settings.
@@ -676,7 +670,7 @@ jobs:
               n=0
               for i,line in enumerate(lines):
                   if '$(call prepare_rootfs,' in line and a in line:
-                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd usbip-control-watchdog samba4 wsdd2 dae daed)')
+                      lines[i]=line.replace(a,',$(TOPDIR)/files,collectd luci_statistics omcproxy usbipd usbip-control-gateway usbip-control-watchdog samba4 wsdd2 p910nd cupsd dae daed)')
                       n+=1
               assert n==count,(path,n)
               p.write_text(''.join(lines))
@@ -722,6 +716,8 @@ jobs:
           check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
           check_config 'CONFIG_USE_APK=y'
           check_config 'CONFIG_SIGN_EACH_PACKAGE=y'
+          check_config 'CONFIG_KERNEL_NAMESPACES=y'
+          check_config 'CONFIG_KERNEL_NET_NS=y'
           for key in $btf_flags; do check_config "CONFIG_$key=y"; done
           check_config 'CONFIG_BPF_TOOLCHAIN_HOST_PATH="/usr"'
           check_config 'CONFIG_PACKAGE_luci-app-daede_dae=y'
@@ -777,7 +773,7 @@ jobs:
           ks=(build_dir/target-*/linux-qualcommax_ipq60xx/linux-6.18.67)
           test "${#ks[@]}" -eq 1
           k="$(realpath "${ks[0]}")"
-          for key in CC_OPTIMIZE_FOR_SIZE DEBUG_INFO_BTF BPF_EVENTS KPROBES CGROUP_BPF XDP_SOCKETS BPF_SYSCALL; do
+          for key in CC_OPTIMIZE_FOR_SIZE DEBUG_INFO_BTF BPF_EVENTS KPROBES CGROUP_BPF XDP_SOCKETS BPF_SYSCALL NAMESPACES NET_NS; do
             grep -Fx "CONFIG_$key=y" "$k/.config"
           done
           readelf -SW "$k/vmlinux" > "$RUNNER_TEMP/kernel-size-sections.txt"
@@ -962,14 +958,19 @@ jobs:
           unsquashfs -ll "$rootfs" | awk '/usr\/libexec\/rpcd\/jrccp\.multidial$/ && $1 ~ /x/ {found=1} END {exit !found}'
           printf '%s\n' 94e565c18c76c97f1fb49e74c84be8ba1eb7b150 > "$fw/MULTIDIAL.lock"
           # Compare actual installed LuCI USB/IP assets/ACL/RPC/firewall to reviewed source.
-          src="$RUNNER_TEMP/usbip-package/packages/luci-app-usbip-control"
-          paths='www/luci-static/resources/view/usbip-control.js usr/share/luci/menu.d/luci-app-usbip-control.json usr/share/rpcd/acl.d/luci-app-usbip-control.json usr/libexec/rpcd/usbip-control etc/nftables.d/92-usbip-control-v3.nft etc/init.d/usbip-control-watchdog usr/libexec/usbip-control/watchdog.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/server.sh'
+          src="$GITHUB_WORKSPACE/usbip-v5-source/packages/luci-app-usbip-control"
+          paths='www/luci-static/resources/view/usbip-control.js usr/share/luci/menu.d/luci-app-usbip-control.json usr/share/rpcd/acl.d/luci-app-usbip-control.json usr/libexec/rpcd/usbip-control etc/nftables.d/90-usbip-control.nft etc/init.d/usbip-control-gateway etc/init.d/usbip-control-watchdog etc/uci-defaults/98-usbip-control-r3-guard-migration lib/upgrade/keep.d/usbip-control usr/libexec/usbip-control/watchdog.sh usr/libexec/usbip-control/client.sh usr/libexec/usbip-control/common.sh usr/libexec/usbip-control/diagnostics.sh usr/libexec/usbip-control/migration.sh usr/libexec/usbip-control/probe.sh usr/libexec/usbip-control/server.sh'
           for p in $paths; do
             case "$p" in www/*) source="htdocs/${p#www/}";; *) source="root/$p";; esac
             unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/usbip-asset"
             cmp "$RUNNER_TEMP/usbip-asset" "$src/$source"
             printf 'MATCH %s\n' "$p" >> "$fw/USBIP-FRONTEND.txt"
           done
+          unsquashfs -cat "$rootfs" usr/sbin/usbip-gateway > "$RUNNER_TEMP/usbip-gateway-image"
+          file "$RUNNER_TEMP/usbip-gateway-image" | grep -E 'ELF 64-bit.*ARM aarch64'
+          if strings "$RUNNER_TEMP/usbip-gateway-image" | grep -E -- '--namespace-test|--test'; then exit 1; fi
+          unsquashfs -cat "$rootfs" etc/init.d/usbipd | grep -Fx 'boot() { return 0; }'
+          sha256sum "$RUNNER_TEMP/usbip-gateway-image" >> "$fw/USBIP-FRONTEND.txt"
           unsquashfs -cat "$rootfs" usr/libexec/jrccp-smb-guard > "$RUNNER_TEMP/smb-guard-image"
           cmp "$RUNNER_TEMP/smb-guard-image" files/usr/libexec/jrccp-smb-guard
           unsquashfs -cat "$rootfs" etc/init.d/samba4 > "$RUNNER_TEMP/samba-init-image"
@@ -988,11 +989,11 @@ jobs:
           grep -Fx "$UPSTREAM_APK_REPO/packages/aarch64_cortex-a53/base/packages.adb" "$fw/REPOSITORIES.txt"
           if grep -E '^[[:space:]]*[^#].*(/kmods/|/targets/)' "$fw/REPOSITORIES.txt"; then exit 1; fi
           unsquashfs -ls "$rootfs" > "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"
-          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          if grep -F 'squashfs-root/etc/uci-defaults/99-usbip-control-no-boot' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          if grep -E '(90-usbip-autobind|/etc/rc.d/S[0-9]+(usbipd|usbip-control-gateway|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|p910nd|cupsd|dae|daed))$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           # Verify links from an unambiguous path-only listing (verbose listings contain link targets).
           unsquashfs -ll "$rootfs" > "$RUNNER_TEMP/full-root-links.txt"
-          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|dae|daed)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
+          if grep -E 'squashfs-root/etc/rc.d/S[0-9]+(usbipd|usbip-control-gateway|usbip-control-watchdog|omcproxy|collectd|luci_statistics|samba4|wsdd2|p910nd|cupsd|dae|daed)( -> |$)' "$RUNNER_TEMP/full-root-links.txt"; then exit 1; fi
           grep -E 'squashfs-root/etc/rc.d/S[0-9]+ttyd( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
           unsquashfs -cat "$rootfs" bin/config_generate > "$RUNNER_TEMP/config_generate"
           grep -F '192.168.7.1' "$RUNNER_TEMP/config_generate"
@@ -1029,7 +1030,38 @@ jobs:
           unsquashfs -cat "$rootfs" usr/sbin/dawn > "$RUNNER_TEMP/dawn-image"
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'jrccp_owner_id'
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'hostapd.*'
-          if grep -E 'squashfs-root/etc/nftables.d/90-usbip-control.nft$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          grep -Fx 'squashfs-root/etc/nftables.d/90-usbip-control.nft' "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          if grep -E 'squashfs-root/etc/nftables.d/92-usbip-control-v3.nft$' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'jrccp_roam_status'
+          strings "$RUNNER_TEMP/dawn-image" | grep -Fx '/etc/jrccp/dawn-roam-pairs'
+          strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'policy_valid'
+          if grep -Fx 'squashfs-root/etc/jrccp/dawn-roam-pairs' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          grep -E 'squashfs-root/etc/rc.d/S99jrccp-retention-resume( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
+          for p in etc/init.d/boot lib/preinit/80_mount_root sbin/sysupgrade etc/init.d/custom_task etc/sysupgrade.conf etc/uci-defaults/992_set-wifi-uci.sh etc/uci-defaults/994_disable_plugin_services.sh; do
+            unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/p0-asset"
+            cmp "$RUNNER_TEMP/p0-asset" "package/base-files/files/$p"
+            printf 'MATCH %s\n' "$p" >> "$fw/P0-IMAGE-ASSETS.txt"
+          done
+          for p in usr/libexec/jrccp-retention.sh usr/libexec/jrccp-retention-resume.sh usr/libexec/jrccp-p910nd-guard usr/libexec/jrccp-wsdd-guard etc/init.d/jrccp-retention-resume lib/upgrade/keep.d/98-jrccp-retention; do
+            unsquashfs -cat "$rootfs" "$p" > "$RUNNER_TEMP/p0-asset"
+            cmp "$RUNNER_TEMP/p0-asset" "files/$p"
+            printf 'MATCH %s\n' "$p" >> "$fw/P0-IMAGE-ASSETS.txt"
+          done
+          for service in p910nd wsdd2; do
+            unsquashfs -cat "$rootfs" "etc/init.d/$service" > "$RUNNER_TEMP/p0-asset"
+            cmp "$RUNNER_TEMP/p0-asset" "feeds/packages/net/$service/files/$service.init"
+            printf 'MATCH %s\n' "$service" >> "$fw/P0-IMAGE-ASSETS.txt"
+          done
+          grep -Fx 'squashfs-root/bin/ping' "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          grep -Fx 'squashfs-root/usr/bin/timeout' "$RUNNER_TEMP/re-ss-01-root-files.txt"
+          p0stage="$RUNNER_TEMP/p0-new-image-files"
+          p0target="$RUNNER_TEMP/p0-new-target-user"
+          unsquashfs -no-xattrs -d "$p0stage" "$rootfs" etc/init.d/boot etc/uci-defaults
+          unsquashfs -no-xattrs -d "$p0target" "$rootfs" bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0target" "$p0stage" | tee "$fw/P0-ACTUAL-TARGET.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0target" | tee "$fw/P0-GUARD-RULES.txt"
+          cp "$RUNNER_TEMP"/P0-{SOURCE,HOST,ARCHIVE,RESUME}.txt "$fw/"
+          printf '%s\n' 'P0 candidate only. Real same-device retained upgrade + second reboot and protected runtime/hardware gates mandatory; no production flash.' > "$fw/P0-HARDWARE-REQUIRED.txt"
           grep -F "option tcp_local '1'" "$fw/DAWN-FACTORY.txt"
           unsquashfs -cat "$rootfs" etc/config/ttyd > "$RUNNER_TEMP/ttyd-default"
           grep -F "option interface '@lan'" "$RUNNER_TEMP/ttyd-default"
@@ -1235,6 +1267,8 @@ jobs:
           assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
           assert 'daed' not in packages, "Archived daed must not be installed"
           assert packages['dae']=='2026.12.10-r1' and packages['luci-app-daede']=='1.17.0-r1', "Wrong daede backend/frontend versions"
+          assert packages['luci-app-usbip-control']=='0.3.1-r1', 'Wrong USB/IP v5 package'
+          assert packages['dawn'].endswith('-r5'), 'Wrong DAWN r5 package'
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           grep -E '^wpad-mesh-openssl ' "$fw/IMAGE-PACKAGES.txt"
@@ -1322,3 +1356,4 @@ jobs:
           path: ${{ runner.temp }}/re-ss-01-ap-*.log
           if-no-files-found: ignore
           retention-days: 7
+

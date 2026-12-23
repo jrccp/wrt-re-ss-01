@@ -101,7 +101,12 @@ with TemporaryDirectory() as tmp:
   classify=run(r,env,f'. "{HELP}"; c="$(jrccp_preinit_class "{r}")"; jrccp_preinit_note "{r}" "$c"; jrccp_boot_prepare "{r}"; echo "$JRCCP_BOOT_MODE"')
   ck(f'AP fixture {tag} classified retained with default LAN/missing wood marker',classify.stdout.strip()=='retained')
   for n in ('991_custom_settings','992_set-wifi-uci.sh','994_disable_plugin_services.sh','99-usbip-control-no-boot','99-default-settings-chinese','90-nss-wifi-flowtable','99_firewall_nikki','90-luci-app-fullconenat-sonic','15_odhcpd','21-wireless-radio-slots'):
-   s=(ST/'etc/uci-defaults'/n).read_text()
+   source=ST/'etc/uci-defaults'/n
+   if not source.is_file():
+    # V5 intentionally eliminates the old unconditionally-disabling r3 script.
+    assert n=='99-usbip-control-no-boot' and (ST/'etc/uci-defaults/98-usbip-control-r3-guard-migration').is_file(),n
+    continue
+   s=source.read_text()
    put(r,'etc/uci-defaults/'+n,s);put(r,'rom/etc/uci-defaults/'+n,s)
   put(r,'etc/uci-defaults/01-observed-ROM-identical',f'uci -q get wireless.ap0.ssid > "{r}/approved-ran"\n')
   put(r,'rom/etc/uci-defaults/01-observed-ROM-identical',(r/'etc/uci-defaults/01-observed-ROM-identical').read_text())
