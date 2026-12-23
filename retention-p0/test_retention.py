@@ -39,7 +39,7 @@ def config(root):
 def tree_hash(root):
  return {str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for path in ('etc/config','etc/crontabs','etc/nftables.d') for p in (root/path).glob('*') if p.is_file()}
 def defaults(root,mode):
- return shell(root,f'JRCCP_BOOT_MODE="{mode}"; for s in 991_custom_settings 992_set-wifi-uci.sh 994_disable_plugin_services.sh 99-usbip-control-no-boot 99-default-settings-chinese 99-default-settings 90-nss-wifi-flowtable 99_firewall_nikki 90-luci-app-fullconenat-sonic 15_odhcpd 21-wireless-radio-slots 10_disable_services; do printf "%s %s\\n" "$s" "$(jrccp_default_action "$s")"; done').stdout.splitlines()
+ return shell(root,f'JRCCP_BOOT_MODE="{mode}"; for s in 991_custom_settings 992_set-wifi-uci.sh 994_disable_plugin_services.sh 99-usbip-control-no-boot 99-default-settings-chinese 99-default-settings 90-nss-wifi-flowtable 99_firewall_nikki 90-luci-app-fullconenat-sonic 15_odhcpd 21-wireless-radio-slots 30_luci-theme-vantage 90-honk-autostart 90-luci-app-daede-init 90-pbr 99_init_nikki 99_migrate_nikki 995-jrccp-ap-repositories 10_disable_services; do printf "%s %s\\n" "$s" "$(jrccp_default_action "$s")"; done').stdout.splitlines()
 def mock_old_wifi(root):
  # Replay exact image hook with 2 absolute root paths relocated, and fake UCI model.
  # Real shell and real hook control flow; simulation of uci get/set/delete/show only.
@@ -100,6 +100,9 @@ with TemporaryDirectory() as temp:
  check('normal reboot after complete leaves all fixture config bytes unchanged',tree_hash(r)==before)
  r=new('partial');put(r,'overlay/upper/etc/config/network','customized no wireless, no archive')
  check('partial preexisting overlay without restore marker is not fresh',boot(r)=='retained')
+ r=new('umask')
+ check('root-only state marker does not change caller umask',shell(r,'umask 022; jrccp_atomic "$r/private-marker" fixture; umask').stdout.strip() in ('0022','022'))
+ check('root-only state marker remains 0600',((r/'private-marker').stat().st_mode & 0o777)==0o600)
  r=new('legacy');put(r,'etc/uci-defaults/10_disable_services','/etc/init.d/dawn disable\n\nexit 0\n')
  check('legacy disabled-list alone forces retained classification',boot(r)=='retained')
  check('legacy list parsed as plain disabled-name data',shell(r,'jrccp_parse_legacy "$r/etc/uci-defaults/10_disable_services"').stdout.strip()=='dawn')
@@ -113,11 +116,21 @@ with TemporaryDirectory() as temp:
  p.write_text('/etc/init.d/dawn disable\n/etc/init.d/dawn disable\nexit 0\n')
  check('duplicate legacy entry rejected',shell(r,'jrccp_parse_legacy "$r/etc/uci-defaults/10_disable_services"',False).returncode!=0)
  r=new('manifest')
- for svc,active in [('dawn',True),('umdns',False),('samba4',True),('p910nd',True),('usbipd',False),('firewall',True),('dnsmasq',False)]:stub_service(r,svc,active)
+ for svc,active in [('dawn',True),('umdns',False),('samba4',True),('p910nd',True),('usbipd',False),('firewall',True),('dnsmasq',False),('fstab',False),('custom_task',True),('usbip-control-gateway',True)]:stub_service(r,svc,active)
  capture=shell(r,'jrccp_capture_manifest "$r" jdcloud,re-ss-01').stdout
  p=put(r,'etc/jrccp-retention/service-intent.v1',capture)
  check('future capture both enabled AND disabled and explicit absent',all(t in capture for t in ['dawn=enabled','umdns=disabled','samba4=enabled','usbipd=disabled','honk=absent']))
  check('valid exact-order manifest accepted',shell(r,'jrccp_validate_manifest "$r/etc/jrccp-retention/service-intent.v1" jdcloud,re-ss-01').returncode==0)
+ check('v2 captures formerly missing switchable fstab/custom_task and gateway states',capture.startswith('jrccp-service-intent-v2\n') and all(t in capture for t in ('fstab=disabled','custom_task=enabled','usbip-control-gateway=enabled')))
+ legacycap='\n'.join(capture.splitlines()[:-7]).replace('jrccp-service-intent-v2','jrccp-service-intent-v1',1)+'\n'
+ p.write_text(legacycap)
+ check('old exact v1 manifest remains valid and does not positively infer newly enumerated services',shell(r,'jrccp_validate_manifest "$r/etc/jrccp-retention/service-intent.v1" jdcloud,re-ss-01').returncode==0 and 'usbip-control-gateway unknown restricted-off' in shell(r,'jrccp_plan_service_intent "$r" jdcloud,re-ss-01').stdout)
+ oldnegative=put(r,'etc/uci-defaults/10_disable_services','/etc/init.d/fstab disable\nexit 0\n')
+ legacyplan=shell(r,'jrccp_plan_service_intent "$r" jdcloud,re-ss-01').stdout
+ check('v1 legacy explicit fstab negative retained alongside established v1 positives','fstab disabled disable' in legacyplan and 'dawn enabled restore-link' in legacyplan)
+ oldnegative.unlink()
+ p.write_text(capture)
+
  check('wrong board manifest rejected',shell(r,'jrccp_validate_manifest "$r/etc/jrccp-retention/service-intent.v1" jdcloud,re-cs-02',False).returncode!=0)
  for i,bad in enumerate([capture+'extra=enabled\n',capture.replace('dawn=enabled','dawn=foo'),capture.replace('dawn=enabled\n',''),capture.replace('dawn=enabled','dawn=enabled\ndawn=disabled')]):
   p.write_text(bad);check(f'malformed/partial/duplicate manifest variant {i+1} rejected',shell(r,'jrccp_validate_manifest "$r/etc/jrccp-retention/service-intent.v1" jdcloud,re-ss-01',False).returncode!=0)
@@ -125,6 +138,8 @@ with TemporaryDirectory() as temp:
  plan=shell(r,'jrccp_plan_service_intent "$r" jdcloud,re-ss-01').stdout
  check('positive protected service remains pending/off not automatic enable',all(x in plan for x in ['samba4 enabled pending-verified-restore-off','p910nd enabled pending-verified-restore-off']))
  check('disabled service plan explicit',all(x in plan for x in ['umdns disabled disable','usbipd disabled disable','dnsmasq disabled disable']))
+ check('v2 plans old fstab disabled, explicit custom_task link and no USB/IP gateway lease replay',all(t in plan for t in ('fstab disabled disable','custom_task enabled restore-link','usbip-control-gateway enabled pending-verified-restore-off')))
+
  shell(r,'jrccp_apply_negative_plan "$r" jdcloud,re-ss-01')
  log=(r/'service.log').read_text()
  check('startup plan never starts any service; only explicit core positives enable link',not any(x in log for x in ['UNEXPECTED',' start']) and 'dawn enable' in log and 'firewall enable' in log)
