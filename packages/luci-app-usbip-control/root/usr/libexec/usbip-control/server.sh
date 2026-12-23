@@ -5,6 +5,16 @@ table=fw4
 basechain=usbip_control_v4_input
 grantschain=usbip_control_v4_grants
 max_devices=8
+# Older standalone installs may lack the BusyBox stat applet. No grant/service
+# can start until symlink inode and metadata format support actually works.
+stat_runtime_ok() {
+ local inode own
+ command -v stat >/dev/null 2>&1 || return 1
+ inode="$(stat -Lc '%i' / 2>/dev/null)" || return 1
+ own="$(stat -c '%u:%g:%a' / 2>/dev/null)" || return 1
+ case "$inode" in ''|*[!0-9]*) return 1;; esac
+ printf '%s\n' "$own" | grep -Eq '^[0-9]+:[0-9]+:[0-7]+$'
+}
 service_running() {
  [ "$(ubus -t 2 call service list '{"name":"usbip-control-gateway"}' 2>/dev/null | jsonfilter -e '@["usbip-control-gateway"].instances.*.running')" = true ] && [ -s "$rt/ready" ]
 }
@@ -91,6 +101,7 @@ device_identity() {
 device_eligible() {
  local bus="$1" p cls driver fd target busnum devfile lp real n=0 printer=0
  reason=unsupported
+ command -v stat >/dev/null 2>&1 || { reason=stat_missing; return 1; }
  device_identity "$bus" || { reason=virtual_or_unknown; return 1; }
  [ "$vid:$product" != 0bda:8179 ] || { reason=network; return 1; }
  p="/sys/bus/usb/devices/$bus"
@@ -222,6 +233,7 @@ owned_stop() {
  ! pidof usbipd >/dev/null 2>&1
 }
 control_start() {
+ stat_runtime_ok || fail "当前固件缺少支持 -L/-c 的 stat 工具；请使用配套新版固件，不会开放共享"
  guard_ready && native_init_safe || fail "旧规则、服务启动设置或新防火墙守门不匹配；请先备份迁移，不会自动接管"
  ! owned && [ ! -e "$rt" ] && ! pidof usbipd >/dev/null 2>&1 && ! pidof usbip-gateway >/dev/null 2>&1 || fail "存在外部服务或待清理状态，请先处理"
  for p in /sys/bus/usb/drivers/usbip-host/*; do [ -L "$p" ] && valid_bus "${p##*/}" && fail "存在其它方式绑定的设备，拒绝接管"; done
@@ -240,6 +252,7 @@ control_start() {
 }
 control_share() {
  local chosen_bus="$bus" f count=0 q
+ stat_runtime_ok || fail "当前固件缺少支持 -L/-c 的 stat 工具；请使用配套新版固件，不会开放共享"
  owned && guard_ready && native_init_safe && service_running && watchdog_running && guard_matches "$rt/policy" && heartbeat_fresh || fail "服务或防火墙未就绪"
  valid_bus "$bus" && [ ! -e "$rt/device.$bus" ] || fail "设备标识无效或已有共享"
  for q in "$rt"/device.*; do [ ! -e "$q" ] || count=$((count+1)); done
