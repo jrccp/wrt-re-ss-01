@@ -11,7 +11,33 @@ concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
   cancel-in-progress: false
 jobs:
+  independent-dawn-package-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - name: Require exact independently signed DAWN r5 package build success
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=6c8b9d064ab958230fbddb413b69105d67583c23
+          for ((i=0;i<90;i++)); do
+            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51210345077" --jq '[.head_sha,.status,(.conclusion // "pending")] | @tsv')"
+            IFS=$'\t' read -r head status result <<< "$data"
+            test "$head" = "$expected"
+            if [ "$status" = completed ]; then
+              echo "Independent DAWN APK gate: $head $status $result"
+              test "$result" = success
+              exit 0
+            fi
+            echo "Independent DAWN APK gate: $status, waiting for actual signed result"
+            sleep 60
+          done
+          echo "::error::Independent DAWN APK candidate has not passed; no integrated build started"
+          exit 1
   candidate:
+    needs: independent-dawn-package-gate
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -222,6 +248,15 @@ jobs:
           python3 "$GITHUB_WORKSPACE/retention-p0/test_retention.py" | tee "$RUNNER_TEMP/P0-HOST.txt"
           python3 "$GITHUB_WORKSPACE/retention-p0/test_archive_audit.py" | tee "$RUNNER_TEMP/P0-ARCHIVE.txt"
           python3 "$GITHUB_WORKSPACE/retention-p0/test_resume.py" | tee "$RUNNER_TEMP/P0-RESUME.txt"
+          p0oldtarget="$RUNNER_TEMP/p0-old-target-user"
+          p0oldstage="$RUNNER_TEMP/p0-old-source-stage"
+          unsquashfs -no-xattrs -d "$p0oldtarget" "$RUNNER_TEMP/p0-old-rootfs" bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
+          cp -a "$GITHUB_WORKSPACE/retention-p0/observed" "$p0oldstage"
+          python3 "$GITHUB_WORKSPACE/retention-p0/apply_retention.py" "$p0oldstage" | tee "$RUNNER_TEMP/P0-OLD-STAGE.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/apply_guarded_resume.py" "$p0oldstage" | tee -a "$RUNNER_TEMP/P0-OLD-STAGE.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$p0oldstage" | tee "$RUNNER_TEMP/P0-OLD-TARGET.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0oldtarget" | tee "$RUNNER_TEMP/P0-OLD-RULES.txt"
+
           python3 "$GITHUB_WORKSPACE/fixes/rpcd-fd-leak-20261221.py" "$PWD"
           test "$(git -C "$GITHUB_WORKSPACE/dawn-source" rev-parse HEAD)" = c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
           python3 "$GITHUB_WORKSPACE/dawn-source/scripts/dawn-strict-candidate.py" feeds/packages | tee "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
@@ -1357,3 +1392,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+
+      - name: Preserve generic P0 and DAWN preflight records even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-P0-generic-test-records-not-flashable
+          path: |
+            ${{ runner.temp }}/P0-*.txt
+            ${{ runner.temp }}/DAWN-PREFLIGHT.txt
+          if-no-files-found: ignore
+          retention-days: 7
