@@ -19,6 +19,7 @@ const hints={
 	storage_or_hub:'USB 存储或 Hub 禁止共享',
 	network:'USB 网络/Wi-Fi 设备禁止共享',
 	virtual_or_unknown:'虚拟导入或不可识别设备禁止再次导出',
+	stat_missing:'旧固件缺少兼容 stat；请使用配套新版固件',
 	externally_bound:'已由外部服务绑定，不会接管',
 	p910nd:'p910nd 正在使用打印服务，请先自行停止',
 	local_driver:'本地驱动占用或类型未知',
@@ -147,7 +148,7 @@ return view.extend({
 			const n=(next?.devices||[]).filter(d=>d.shared).length;
 			summary.textContent=!next?.ok?'后端未连接':[
 				'总服务：'+(next.running?'已准备':'关闭'),
-				'防火墙：'+(next.guarded?'已确认':next.legacy_guard?'锁定（旧版防火墙文件仍保留，待审核迁移）':'锁定（旧规则或前置条件缺失）'),
+				'防火墙：'+(next.stat_ready===false?'锁定（固件缺少兼容 stat）':next.guarded?'已确认':next.legacy_guard?'锁定（旧版防火墙文件仍保留，待审核迁移）':'锁定（旧规则或前置条件缺失）'),
 				'网络监听：'+(next.listener?'已按授权开启':'未开放'),
 				'已授权设备：'+n,
 				'守护：'+(next.watched?'运行':'未运行')
