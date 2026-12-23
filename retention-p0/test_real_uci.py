@@ -70,7 +70,7 @@ def dispatcher(r,env,mode="retained"):
  body=s[s.index('uci_apply_defaults() {'):s.index('\nmigrate_luci_theme()')]
  body=body.replace('. /lib/functions/system.sh',': # fixture does not need lib/functions')
  body=body.replace('cd /etc/uci-defaults',f'cd "{r}/etc/uci-defaults"')
- for n in ('jrccp_quarantine_default','jrccp_default_provenance','jrccp_apply_negative_plan','jrccp_boot_finish'):
+ for n in ('jrccp_quarantine_default','jrccp_default_provenance','jrccp_apply_negative_plan','jrccp_boot_finish','jrccp_restore_healthy','jrccp_hold_sensitive_off','jrccp_default_done','jrccp_record_default','jrccp_post_defaults_verify','jrccp_cleanup_current_stage','jrccp_boot_incomplete','jrccp_forget_default_progress'):
   body=body.replace(n+' ""',n+' "'+str(r)+'"')
  body=body.replace('cat /tmp/sysinfo/board_name','cat "'+str(r/'tmp/sysinfo/board_name')+'"')
  return run(r,env,f'. "{HELP}"; sync() {{ :; }}; JRCCP_BOOT_MODE={mode};\n'+body+'\nuci_apply_defaults')
