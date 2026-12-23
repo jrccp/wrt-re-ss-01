@@ -1,3 +1,4 @@
+# Candidate trigger after separately reviewed P0 evidence; release still requires same-device hardware acceptance.
 name: RE-SS-01 6.18.67 AP retention P0 + USBIP v5 + DAWN r5 (CANDIDATE ONLY)
 on:
   push:
