@@ -40,19 +40,51 @@ s=once(s,'\tmount_root start "$(compose_rootfs_mount_options)"\n\tboot_run_hook 
 \tjrccp_class="$(jrccp_preinit_class "")"
 \tif [ "$jrccp_class" = archive ]; then
 \t\tif [ -f /sysupgrade.tgz ] && [ -f /tmp/sysupgrade.tar ]; then archive_ok=0; fi
-\t\tif [ -e /sysupgrade.tgz ] || [ -L /sysupgrade.tgz ]; then jrccp_validate_archive /sysupgrade.tgz gzip || archive_ok=0; fi
-\t\tif [ -e /tmp/sysupgrade.tar ] || [ -L /tmp/sysupgrade.tar ]; then jrccp_validate_archive /tmp/sysupgrade.tar plain || archive_ok=0; fi
+\t\tif [ -e /sysupgrade.tgz ] || [ -L /sysupgrade.tgz ]; then [ -f /sysupgrade.tgz ] && [ ! -L /sysupgrade.tgz ] || archive_ok=0; fi
+\t\tif [ -e /tmp/sysupgrade.tar ] || [ -L /tmp/sysupgrade.tar ]; then [ -f /tmp/sysupgrade.tar ] && [ ! -L /tmp/sysupgrade.tar ] || archive_ok=0; fi
 \tfi
 \tif [ "$archive_ok" != 1 ]; then
 \t\techo "jrccp retention: unsafe/partial archive; not extracted; local recovery required"
+\t\ttouch /tmp/jrccp-restore-hold
 \t\tjrccp_preinit_note "" archive || :
 \t\treturn
 \tfi''')
-s=once(s,'\t\tsync\n\t}\n}', '''\t\tsync
-\t}
-\t# Record after extraction; even malformed archives must never be classified as fresh.
+start=s.index('\t[ -f /sysupgrade.tgz -o -f /tmp/sysupgrade.tar ] && {')
+end=s.index('\n}',start)
+s=s[:start]+'''\tif [ "$jrccp_class" = archive ]; then
+\t\tlocal source format account_dir rc
+\t\tif [ -f /sysupgrade.tgz ]; then source=/sysupgrade.tgz; format=gzip
+\t\telse source=/tmp/sysupgrade.tar; format=plain; fi
+\t\taccount_dir="$(mktemp -d /tmp/jrccp-accounts.XXXXXX)" || {
+\t\t\ttouch /tmp/jrccp-restore-hold; jrccp_preinit_note "" archive || :; return
+\t\t}
+\t\tcp -p /etc/passwd /etc/group /etc/shadow /etc/profile "$account_dir/" || {
+\t\t\ttouch /tmp/jrccp-restore-hold; jrccp_preinit_note "" archive || :; return
+\t\t}
+\t\tjrccp_apply_archive_restore "" "$source" "$format"
+\t\trc=$?
+\t\tif [ "$rc" = 10 ]; then
+\t\t\t# Same verified source left behind by platform: never overwrite later user changes.
+\t\t\tjrccp_class=unknown
+\t\telif [ "$rc" != 0 ] ||
+\t\t     ! missing_lines "$account_dir/passwd" /etc/passwd >> /etc/passwd ||
+\t\t     ! missing_lines "$account_dir/group" /etc/group >> /etc/group ||
+\t\t     ! missing_lines "$account_dir/shadow" /etc/shadow >> /etc/shadow ||
+\t\t     ! jrccp_stage_uci_check "" ||
+\t\t     ! jrccp_mark_restore_verified ""; then
+\t\t\techo "jrccp retention: migration/readback failed; source/recovery copy and stage retained; defaults or positive restore held"
+\t\t\ttouch /tmp/jrccp-restore-hold
+\t\t\tjrccp_preinit_note "" archive || :
+\t\t\treturn
+\t\tfi
+\t\t# Only our account scratch copies are redundant after successful verified restore.
+\t\trm -f -- "$account_dir/passwd" "$account_dir/group" "$account_dir/shadow" "$account_dir/profile" || :
+\t\trmdir "$account_dir" || :
+\t\tsync
+\tfi
+\t# Source and unique durable recovery archive are never cleaned here.
 \tjrccp_preinit_note "" "$jrccp_class" || echo "jrccp retention: classification write failed; defaults blocked"
-}''')
+'''+s[end:]
 new={p:s}
 p='etc/init.d/boot';s=old[p]
 a=s.index('uci_apply_defaults() {'); b=s.index('\nmigrate_luci_theme()',a)
@@ -61,6 +93,11 @@ s=s[:a]+'''uci_apply_defaults() {
 \tcd /etc/uci-defaults || return 1
 \tapplied=""
 \tlocal failed=0 action
+\tif ! jrccp_restore_healthy ""; then
+\t\tjrccp_hold_sensitive_off "" || :
+\t\techo "jrccp retention: unverified restore; defaults and positive service restoration held"
+\t\treturn 1
+\tfi
 \tfor file in *; do
 \t\t[ -e "$file" ] || [ -L "$file" ] || continue
 \t\tif ! jrccp_safe_default_name "$file"; then
@@ -75,7 +112,11 @@ s=s[:a]+'''uci_apply_defaults() {
 \t\taction="$(jrccp_default_action "$file")"
 \t\tcase "$action" in
 \t\t\tparse|skip) applied="$applied $file";;
-\t\t\trun) ( . "./$(basename "$file")" ) && applied="$applied $file" || failed=1;;
+\t\t\trun) if jrccp_default_done "" "$file"; then
+\t\t\t\t  applied="$applied $file"
+\t\t\t\telif ( . "./$(basename "$file")" ) && jrccp_record_default "" "$file"; then
+\t\t\t\t  applied="$applied $file"
+\t\t\t\telse failed=1; fi;;
 \t\t\t*) failed=1;;
 \t\tesac
 \tdone
@@ -85,24 +126,35 @@ s=s[:a]+'''uci_apply_defaults() {
 \t\tjrccp_apply_negative_plan "" "$(cat /tmp/sysinfo/board_name)" || failed=1
 \tfi
 \tuci commit || failed=1
-\tsync
-\t[ -z "$applied" ] || rm -f $applied || failed=1
+\tsync || failed=1
+\tjrccp_post_defaults_verify "" || failed=1
 \tif [ "$failed" = 0 ]; then
-\t\tjrccp_boot_finish "" || echo "jrccp retention: completion marker failed"
+\t\t# Remove only applied new-image defaults after every migration step succeeds.
+\t\t[ -z "$applied" ] || rm -f $applied || failed=1
+\tfi
+\tif [ "$failed" = 0 ]; then
+\t\tfor file in $applied; do jrccp_forget_default_progress "" "$file" || failed=1; done
+\tfi
+\tif [ "$failed" = 0 ]; then
+\t\tjrccp_boot_finish "" || { echo "jrccp retention: completion marker failed"; return 1; }
+\t\tjrccp_cleanup_current_stage "" || { jrccp_boot_incomplete "" || :; echo "jrccp retention: verified scratch cleanup pending; rollback archive retained"; return 1; }
 \telse
 \t\techo "jrccp retention: first boot incomplete; no fresh defaults on retry"
+\t\tjrccp_hold_sensitive_off "" || :
+\t\treturn 1
 \tfi
 }
 ''' + s[b:]
 s=once(s,'\t# update wifi config before additional ieee80211 hotplug events','''\t. /usr/libexec/jrccp-retention.sh
 \tJRCCP_BOOT_MODE=retained
 \tjrccp_boot_prepare "" || JRCCP_BOOT_MODE=retained
+\tjrccp_restore_healthy "" || JRCCP_BOOT_MODE=retained
 
 \t# update wifi config before additional ieee80211 hotplug events''')
 s=once(s,'\t[ -f /etc/board.json ] && /sbin/wifi config','''\t# Retained config is not a new radio discovery; preserve configured radio/BSS sections.
 \t# Unknown/partial retained settings are held for explicit migration instead of regeneration.
 \t[ "$JRCCP_BOOT_MODE" = fresh ] && [ -f /etc/board.json ] && /sbin/wifi config''')
-s=once(s,'\tuci_apply_defaults\n\tmigrate_luci_theme','\tuci_apply_defaults\n\t[ "$JRCCP_BOOT_MODE" = fresh ] && migrate_luci_theme')
+s=once(s,'\tuci_apply_defaults\n\tmigrate_luci_theme','\tuci_apply_defaults || { jrccp_hold_sensitive_off "" || :; return 1; }\n\t[ "$JRCCP_BOOT_MODE" = fresh ] && migrate_luci_theme')
 new[p]=s
 p='etc/init.d/custom_task';s=old[p]
 s=once(s,'boot() {\n','''boot() {
@@ -112,6 +164,7 @@ s=once(s,'boot() {\n','''boot() {
 ''')
 new[p]=s
 p='sbin/sysupgrade';s=old[p]
+s=once(s,'\t\t-c) SAVE_OVERLAY=1 SAVE_OVERLAY_PATH=/etc;;\n\t\t-o) SAVE_OVERLAY=1 SAVE_OVERLAY_PATH=/;;','''\t\t-c|-o) echo "P0: use explicit stock config archive; broad old overlay restore is forbidden" >&2; exit 1;;''')
 s=once(s,'include /lib/upgrade\n','''include /lib/upgrade
 . /usr/libexec/jrccp-retention.sh
 
@@ -133,26 +186,41 @@ s=once(s,'\task_bool 0 "Edit config file list" && vi "$CONFFILES"\n','''\task_bo
 \t# Do not let a stale marker, rc.d/init.d or old binaries shadow the new image.
 \tjrccp_filter_current_backup || return 1
 ''')
-s=once(s,'\tlocal disabled\n\tlocal err','\tlocal disabled intent\n\tlocal err')
+s=once(s,'\tlocal disabled\n\tlocal err','\tlocal disabled intent binding\n\tlocal err')
 s=once(s,'\t\tif [ $ret -eq 0 ]; then\n\t\t\tfor service in /etc/init.d/*; do','''\t\tif [ $ret -eq 0 ]; then
 \t\t\tintent="$(jrccp_capture_manifest "" "$(cat /tmp/sysinfo/board_name)")" || ret=1
 \t\t\tif [ $ret -eq 0 ]; then
 \t\t\t\ttar_print_member "/etc/jrccp-retention/service-intent.v1" "$intent" "$(date -r /etc/rc.d "+%s")" || ret=1
 \t\t\tfi
+\t\t\tif [ $ret -eq 0 ]; then
+\t\t\t\tbinding="$(jrccp_capture_device_binding "" "$(cat /tmp/sysinfo/board_name)")" || ret=1
+\t\t\tfi
+\t\t\tif [ $ret -eq 0 ]; then
+\t\t\t\ttar_print_member "/etc/jrccp-retention/device-binding.v1" "$binding" "$(date -r /etc/rc.d "+%s")" || ret=1
+\t\t\tfi
 \t\tfi
 \t\tif [ $ret -eq 0 ]; then
 \t\t\tfor service in /etc/init.d/*; do''')
 s=once(s,'\tif [ "$err" -ne 0 ]; then','''\tif [ "$err" -eq 0 ] && [ -n "$conf_tar" ]; then
-\t\tjrccp_validate_archive "$conf_tar" gzip || err=1
+\t\tjrccp_validate_archive "$conf_tar" gzip && jrccp_archive_binding_ok "" "$conf_tar" || err=1
 \tfi
 \tif [ "$err" -ne 0 ]; then''')
 s=once(s,'\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR"\n\texport SAVE_CONFIG=1','''\tget_image "$CONF_IMAGE" "cat" > "$CONF_TAR"
-\tjrccp_validate_archive "$CONF_TAR" gzip || { echo "Unsafe/partial retained archive; no upgrade"; exit 1; }
+\tjrccp_validate_archive "$CONF_TAR" gzip && jrccp_archive_binding_ok "" "$CONF_TAR" || { echo "Unsafe/partial or wrong-device private archive; no upgrade"; exit 1; }
 \texport SAVE_CONFIG=1''')
 s=once(s,'if [ -n "$CONF_RESTORE" ]; then\n\tif [ "$CONF_RESTORE" != "-" ] && [ ! -f "$CONF_RESTORE" ]; then','''if [ -n "$CONF_RESTORE" ]; then
+\tjrccp_restore_healthy "" || { echo "Unverified prior migration; preserve rollback and use reviewed recovery"; exit 1; }
 \t[ "$CONF_RESTORE" != "-" ] || { echo "Use a named backup for validated AP restore"; exit 1; }
-\tjrccp_validate_archive "$CONF_RESTORE" gzip || { echo "Unsafe/partial retained archive; no restore"; exit 1; }
+\tjrccp_validate_archive "$CONF_RESTORE" gzip && jrccp_archive_binding_ok "" "$CONF_RESTORE" || { echo "Unsafe/partial or wrong-device archive; no restore"; exit 1; }
 \tif [ "$CONF_RESTORE" != "-" ] && [ ! -f "$CONF_RESTORE" ]; then''')
+s=once(s,'type platform_check_image >/dev/null 2>/dev/null || {','''# Never overwrite the only old recovery copy in a subsequent flash. Private configs
+# must be exported and actual same-device runtime verified before retiring it.
+jrccp_restore_healthy "" || { echo "Unverified prior migration; no upgrade"; exit 1; }
+case "$(jrccp_restore_state "")" in
+    absent|exported\\ *) ;;
+    *) echo "Verified external rollback and runtime acceptance required before another upgrade"; exit 1;;
+esac
+type platform_check_image >/dev/null 2>/dev/null || {''')
 s=once(s,'if [ $CONF_BACKUP_LIST -eq 1 ]; then\n\trun_hooks "$CONFFILES" $sysupgrade_init_conffiles','''if [ $CONF_BACKUP_LIST -eq 1 ]; then
 \trun_hooks "$CONFFILES" $sysupgrade_init_conffiles
 \tjrccp_filter_current_backup || exit 1''')
