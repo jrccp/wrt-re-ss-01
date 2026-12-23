@@ -1,7 +1,7 @@
-name: RE-SS-01 6.18.67 AP retention P0 + USBIP v5 + DAWN r5 (CANDIDATE ONLY)
+name: RE-SS-01 6.18.67 AP P0 verified private retention + USBIP v5 r2 + DAWN r5 (CANDIDATE ONLY)
 on:
   push:
-    branches: [build/231-next-p0-20261223]
+    branches: [build/231-next-p0-r2-20261223]
     paths: ['.github/workflows/build-re-ss-01-rpcd-multidial-dawn-6.18.67.yml']
   workflow_dispatch:
 permissions:
@@ -11,7 +11,7 @@ concurrency:
   group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
   cancel-in-progress: false
 jobs:
-  independent-dawn-package-gate:
+  independent-component-gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -21,6 +21,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          usbexpected=6fafac33270e2ba27377d0dc2962b52950d45e7b
+          usbok=0
+          for ((i=0;i<20;i++)); do
+            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51218445524" --jq '[.head_sha,.status,(.conclusion // "pending")] | @tsv')"
+            IFS=$'\t' read -r head status result <<< "$data"
+            test "$head" = "$usbexpected"
+            if [ "$status" = completed ]; then
+              echo "Independent USB/IP v5 r2 gate: $head $status $result"
+              test "$result" = success
+              usbok=1
+              break
+            fi
+            echo "Independent USB/IP v5 r2 gate: $status"
+            sleep 30
+          done
+          test "$usbok" = 1
           expected=6c8b9d064ab958230fbddb413b69105d67583c23
           for ((i=0;i<90;i++)); do
             data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51210345077" --jq '[.head_sha,.status,(.conclusion // "pending")] | @tsv')"
@@ -37,7 +53,7 @@ jobs:
           echo "::error::Independent DAWN APK candidate has not passed; no integrated build started"
           exit 1
   candidate:
-    needs: independent-dawn-package-gate
+    needs: independent-component-gates
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
@@ -74,7 +90,7 @@ jobs:
           path: dawn-r5-source
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 4b626e5202638c57856e8d89ecba474dc042ef4b
+          ref: 6fafac33270e2ba27377d0dc2962b52950d45e7b
           persist-credentials: false
           path: usbip-v5-source
       - uses: actions/download-artifact@v4
@@ -96,7 +112,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C usbip-v5-source rev-parse HEAD)" = 4b626e5202638c57856e8d89ecba474dc042ef4b
+          test "$(git -C usbip-v5-source rev-parse HEAD)" = 6fafac33270e2ba27377d0dc2962b52950d45e7b
           sudo apt-get update && sudo apt-get install -y nftables iproute2 iputils-ping
           cd usbip-v5-source/packages/luci-app-usbip-control
           for f in root/usr/libexec/usbip-control/*.sh root/usr/libexec/rpcd/usbip-control root/etc/init.d/* root/etc/uci-defaults/*; do sh -n "$f"; done
@@ -108,6 +124,7 @@ jobs:
           sh tests/trusted-interface.sh
           sh tests/test-probe.sh
           sh tests/test-migration.sh
+          sh tests/test-stat-readiness.sh
           cc -O2 -std=gnu11 -Wall -Wextra -Werror src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-production"
           cc -O2 -std=gnu11 -Wall -Wextra -Werror -DUSBIP_TEST src/usbip-gateway.c -o "$RUNNER_TEMP/gateway-test"
           if strings "$RUNNER_TEMP/gateway-production" | grep -E -- '--namespace-test|--test'; then exit 1; fi
@@ -256,6 +273,14 @@ jobs:
           python3 "$GITHUB_WORKSPACE/retention-p0/apply_guarded_resume.py" "$p0oldstage" | tee -a "$RUNNER_TEMP/P0-OLD-STAGE.txt"
           python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$p0oldstage" | tee "$RUNNER_TEMP/P0-OLD-TARGET.txt"
           python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0oldtarget" | tee "$RUNNER_TEMP/P0-OLD-RULES.txt"
+          python3 "$GITHUB_WORKSPACE/retention-p0/audit_keep_paths.py" "$RUNNER_TEMP/p0-old-rootfs" --sixth | tee "$RUNNER_TEMP/P0-OLD-KEEP.txt"
+          unsquashfs -cat "$RUNNER_TEMP/p0-old-rootfs" etc/nftables.d/92-usbip-control-v3.nft > "$RUNNER_TEMP/p0-old-92-rule"
+          p0oldcore="$RUNNER_TEMP/p0-old-program-baseline"
+          unsquashfs -no-xattrs -d "$p0oldcore" "$RUNNER_TEMP/p0-old-rootfs" bin/busybox sbin/uci sbin/netifd sbin/fw4 usr/sbin/hostapd usr/sbin/wpad usr/sbin/dawn usr/sbin/smbd usr/sbin/usbipd etc/init.d/network etc/init.d/firewall etc/init.d/dawn etc/init.d/samba4 usr/libexec/usbip-control/server.sh
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_restore_transaction.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$p0oldstage" --old-stat-host-fixture --program-baseline "$p0oldcore" --external-fixture-dir /dev/shm | tee "$RUNNER_TEMP/P0-OLD-TRANSACTION.txt"
+          usbroot="$GITHUB_WORKSPACE/usbip-v5-source/packages/luci-app-usbip-control/root"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_usbip_target_migration.py" "$(command -v qemu-aarch64)" "$p0oldtarget" "$usbroot/usr/libexec/usbip-control/migration.sh" "$usbroot/usr/libexec/usbip-control/server.sh" "$RUNNER_TEMP/p0-old-92-rule" "$usbroot/etc/nftables.d/90-usbip-control.nft" --old-stat-host-fixture | tee "$RUNNER_TEMP/P0-OLD-USBIP-TARGET.txt"
+
 
           python3 "$GITHUB_WORKSPACE/fixes/rpcd-fd-leak-20261221.py" "$PWD"
           test "$(git -C "$GITHUB_WORKSPACE/dawn-source" rev-parse HEAD)" = c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
@@ -360,7 +385,7 @@ jobs:
           test ! -e "$usb_app"
           cp -a "$GITHUB_WORKSPACE/usbip-v5-source/packages/luci-app-usbip-control" "$usb_app"
           grep -Fx 'PKG_VERSION:=0.3.1' "$usb_app/Makefile"
-          grep -Fx 'PKG_RELEASE:=1' "$usb_app/Makefile"
+          grep -Fx 'PKG_RELEASE:=2' "$usb_app/Makefile"
           test -s "$usb_app/src/usbip-gateway.c"
           test ! -e "$usb_app/root/etc/rc.d"
           test -s "$usb_app/root/usr/share/rpcd/acl.d/luci-app-usbip-control.json"
@@ -378,6 +403,13 @@ jobs:
           find package feeds files -name '90-usbip-autobind' -type f -print -delete
           test ! -e files/etc/uci-defaults/99-usbip-control-no-boot
           test -s "$usb_app/root/etc/uci-defaults/98-usbip-control-r3-guard-migration"
+          # Wood already selects customized BusyBox. Add only the missing stat applet
+          # and custom format support; no duplicate coreutils-stat binary or daemon.
+          grep -Fx 'CONFIG_BUSYBOX_CUSTOM=y' .config
+          for key in BUSYBOX_CONFIG_STAT BUSYBOX_CONFIG_FEATURE_STAT_FORMAT; do
+            sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
+            printf 'CONFIG_%s=y\n' "$key" >> .config
+          done
           for key in KERNEL_NAMESPACES KERNEL_NET_NS; do
             sed -i "/^CONFIG_${key}=/d; /^# CONFIG_${key} is not set$/d" .config
             printf 'CONFIG_%s=y\n' "$key" >> .config
@@ -751,6 +783,10 @@ jobs:
           check_config "CONFIG_VERSION_REPO=\"$UPSTREAM_APK_REPO\""
           check_config 'CONFIG_USE_APK=y'
           check_config 'CONFIG_SIGN_EACH_PACKAGE=y'
+          check_config 'CONFIG_BUSYBOX_CUSTOM=y'
+          check_config 'CONFIG_BUSYBOX_CONFIG_STAT=y'
+          check_config 'CONFIG_BUSYBOX_CONFIG_FEATURE_STAT_FORMAT=y'
+          if grep -Fx 'CONFIG_PACKAGE_coreutils-stat=y' .config; then exit 1; fi
           check_config 'CONFIG_KERNEL_NAMESPACES=y'
           check_config 'CONFIG_KERNEL_NET_NS=y'
           for key in $btf_flags; do check_config "CONFIG_$key=y"; done
@@ -1095,7 +1131,30 @@ jobs:
           unsquashfs -no-xattrs -d "$p0target" "$rootfs" bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
           python3 "$GITHUB_WORKSPACE/retention-p0/test_real_uci.py" "$(command -v qemu-aarch64)" "$p0target" "$p0stage" | tee "$fw/P0-ACTUAL-TARGET.txt"
           python3 "$GITHUB_WORKSPACE/retention-p0/test_guard_rules.py" "$(command -v qemu-aarch64)" "$p0target" | tee "$fw/P0-GUARD-RULES.txt"
-          cp "$RUNNER_TEMP"/P0-{SOURCE,HOST,ARCHIVE,RESUME}.txt "$fw/"
+          # Actual final image metadata and new applet execution; old target had no stat.
+          python3 "$GITHUB_WORKSPACE/retention-p0/audit_keep_paths.py" "$rootfs" | tee "$fw/P0-KEEP-METADATA.txt"
+          grep -E 'squashfs-root/bin/stat( -> |$)' "$RUNNER_TEMP/full-root-links.txt"
+          test -n "$(qemu-aarch64 -L "$p0target" "$p0target/bin/busybox" stat -c '%u:%g:%a' "$p0target")"
+          qemu-aarch64 -L "$p0oldtarget" "$p0oldtarget/bin/busybox" --list | LC_ALL=C sort > "$RUNNER_TEMP/p0-old-busybox-applets"
+          qemu-aarch64 -L "$p0target" "$p0target/bin/busybox" --list | LC_ALL=C sort > "$RUNNER_TEMP/p0-new-busybox-applets"
+          test -z "$(comm -23 "$RUNNER_TEMP/p0-old-busybox-applets" "$RUNNER_TEMP/p0-new-busybox-applets")"
+          test "$(comm -13 "$RUNNER_TEMP/p0-old-busybox-applets" "$RUNNER_TEMP/p0-new-busybox-applets")" = stat
+          {
+            printf 'BusyBox old userland bytes: %s\n' "$(stat -c %s "$p0oldtarget/bin/busybox")"
+            printf 'BusyBox new userland bytes: %s\n' "$(stat -c %s "$p0target/bin/busybox")"
+            printf 'Rootfs old bytes: 93061120\nRootfs new bytes: %s\n' "$(stat -c %s "$rootfs")"
+            printf 'Applets removed: 0\nApplets added: stat\nNo duplicate coreutils-stat; no extra test daemon; kernel FIT independently gated.\n'
+          } | tee "$fw/P0-SIZE-AND-APPLETS.txt"
+          p0newcore="$RUNNER_TEMP/p0-new-program-baseline"
+          unsquashfs -no-xattrs -d "$p0newcore" "$rootfs" bin/busybox sbin/uci sbin/netifd sbin/fw4 usr/sbin/hostapd usr/sbin/wpad usr/sbin/dawn usr/sbin/smbd usr/sbin/usbipd usr/sbin/usbip-gateway etc/init.d/network etc/init.d/firewall etc/init.d/dawn etc/init.d/samba4 usr/libexec/usbip-control/server.sh
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_restore_transaction.py" "$(command -v qemu-aarch64)" "$p0target" "$p0stage" --program-baseline "$p0newcore" --external-fixture-dir /dev/shm | tee "$fw/P0-ACTUAL-TRANSACTION.txt"
+          unsquashfs -cat "$rootfs" usr/libexec/usbip-control/migration.sh > "$RUNNER_TEMP/p0-new-usbip-migration"
+          unsquashfs -cat "$rootfs" usr/libexec/usbip-control/server.sh > "$RUNNER_TEMP/p0-new-usbip-server"
+          unsquashfs -cat "$rootfs" etc/nftables.d/90-usbip-control.nft > "$RUNNER_TEMP/p0-new-90-rule"
+          python3 "$GITHUB_WORKSPACE/retention-p0/test_usbip_target_migration.py" "$(command -v qemu-aarch64)" "$p0target" "$RUNNER_TEMP/p0-new-usbip-migration" "$RUNNER_TEMP/p0-new-usbip-server" "$RUNNER_TEMP/p0-old-92-rule" "$RUNNER_TEMP/p0-new-90-rule" | tee "$fw/P0-ACTUAL-USBIP-TARGET.txt"
+          if grep -E 'squashfs-root/(etc/jrccp-retention/recovery(/|$)|.*(/qemu-[^/]+|/retention-p0/|/test_restore_transaction\.py|/test-stat-readiness\.sh|/test_usbip_target_migration\.py|/P0-[^/]+\.txt)$)' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+
+          cp "$RUNNER_TEMP"/P0-{SOURCE,HOST,ARCHIVE,RESUME,OLD-STAGE,OLD-TARGET,OLD-RULES,OLD-KEEP,OLD-TRANSACTION,OLD-USBIP-TARGET}.txt "$fw/"
           printf '%s\n' 'P0 candidate only. Real same-device retained upgrade + second reboot and protected runtime/hardware gates mandatory; no production flash.' > "$fw/P0-HARDWARE-REQUIRED.txt"
           grep -F "option tcp_local '1'" "$fw/DAWN-FACTORY.txt"
           unsquashfs -cat "$rootfs" etc/config/ttyd > "$RUNNER_TEMP/ttyd-default"
@@ -1302,7 +1361,8 @@ jobs:
           assert not missing and not extra, {"missing_from_image": missing, "unexpected_in_image": extra}
           assert 'daed' not in packages, "Archived daed must not be installed"
           assert packages['dae']=='2026.12.10-r1' and packages['luci-app-daede']=='1.17.0-r1', "Wrong daede backend/frontend versions"
-          assert packages['luci-app-usbip-control']=='0.3.1-r1', 'Wrong USB/IP v5 package'
+          assert packages['luci-app-usbip-control']=='0.3.1-r2', 'Wrong USB/IP v5 package'
+          assert 'coreutils-stat' not in packages, 'Unexpected redundant coreutils-stat'
           assert packages['dawn'].endswith('-r5'), 'Wrong DAWN r5 package'
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
@@ -1402,4 +1462,16 @@ jobs:
             ${{ runner.temp }}/P0-*.txt
             ${{ runner.temp }}/DAWN-PREFLIGHT.txt
           if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload generic private archive preparation toolbox separately from sysupgrade
+        if: success()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: RE-SS-01-private-config-preparation-tools-generic-no-device-state
+          path: |
+            retention-p0/legacy-backup-add-intent.sh
+            retention-p0/jrccp-retention.sh
+            retention-p0/audit_backup.py
+          if-no-files-found: error
           retention-days: 7
