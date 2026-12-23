@@ -37,6 +37,7 @@ with TemporaryDirectory() as tmp:
   put(r,'etc/jrccp-retention/service-intent.v1',cap)
   put(r,'tmp/jrccp-boot-mode.v1','retained\n')
   put(r,'etc/jrccp-retention/service-plan-applied.v1','applied\n')
+  put(r,'etc/jrccp-retention/boot-state.v1','completed\n')
   plan=run(r,'jrccp_plan_service_intent "$r" jdcloud,re-ss-01')
   put(r,'etc/jrccp-retention/last-service-plan.v1',plan)
   return r
@@ -58,4 +59,11 @@ with TemporaryDirectory() as tmp:
  r=prepare('normal');put(r,'tmp/jrccp-boot-mode.v1','normal\n')
  run(r,'jrccp_resume_plan "$r" jdcloud,re-ss-01')
  ck('normal boot does not rerun late upgrade activation',not (r/'calls').exists())
+ r=prepare('failed-migration');put(r,'etc/jrccp-retention/restore-state.v1','pending fixture\n')
+ code=f'. "{H}/jrccp-retention.sh"; . "{H}/jrccp-retention-resume.sh"; jrccp_resume_plan "$1" jdcloud,re-ss-01'
+ result=subprocess.run(['sh','-c',code,'--',str(r)],capture_output=True)
+ ck('unverified injected data prevents guarded positive service startup',result.returncode!=0 and not (r/'calls').exists())
+ r=prepare('incomplete-hooks');put(r,'etc/jrccp-retention/boot-state.v1','begun-retained\n')
+ result=subprocess.run(['sh','-c',code,'--',str(r)],capture_output=True)
+ ck('incomplete migration defaults cannot activate guarded services',result.returncode!=0 and not (r/'calls').exists())
  print(f'GUARD TOTAL {N}: stub guard/service transaction; actual runtime mount/nft/USB device/daemon gates still required.')
