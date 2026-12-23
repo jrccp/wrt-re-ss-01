@@ -242,7 +242,7 @@ jrccp_filter_backup_list() {
       { p=normalized($0);
         if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.(\/|$)/ || p~/[[:cntrl:]]/) {bad=1;next}
         if(p~/^(etc\/(uci-defaults|init\.d|rc\.d|board\.d|hotplug\.d|rc\.button)(\/|$)|tmp(\/|$)|run(\/|$)|var\/run(\/|$)|proc(\/|$)|sys(\/|$)|dev(\/|$)|overlay(\/|$)|rom(\/|$)|bin(\/|$)|sbin(\/|$)|lib(\/|$)|usr\/(bin|sbin|lib|libexec)(\/|$)|www(\/|$))/) next;
-        if(p~/^etc\/jrccp-retention\/(service-intent\.v1|boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|quarantine(\/.*)?)$/)next;
+        if(p~/^etc\/jrccp-retention\/(service-intent\.v1|boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine(\/.*)?)$/)next;
         print $0;
       } END{exit !!bad}'
 }
@@ -280,7 +280,7 @@ jrccp_validate_archive() (
         if(p=="" || p=="." || p~/^\// || p~/(^|\/)\.\.?($|\/)/ || p~/[[:cntrl:]\\]/ || k>n) {bad=1;next}
         if (p~/^(bin|sbin|lib|www|tmp|run|proc|sys|dev|overlay|rom)(\/|$)|^var\/run(\/|$)|^usr\/(bin|sbin|lib|libexec)(\/|$)|^etc\/(init\.d|rc\.d|board\.d|hotplug\.d|rc\.button)(\/|$)/) bad=1;
         if(p~/^etc\/uci-defaults(\/|$)/ && !(p=="etc/uci-defaults"&&ty[k]=="d") && !(p=="etc/uci-defaults/10_disable_services"&&ty[k]=="-")) bad=1;
-        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|quarantine)(\/|$)/) bad=1;
+        if(p~/^etc\/jrccp-retention\/(boot-state\.v1|last-service-plan\.v1|service-plan-applied\.v1|service-resume-attempted\.v1|last-service-resume\.v1|p910nd-managed\.v1|wsdd2-managed\.v1|quarantine)(\/|$)/) bad=1;
         if(ty[k]!="d" && seen[p]++) bad=1;
         # Prevent parent/child collision even if tar extraction order differs.
         if(p in types && types[p]!=ty[k]) bad=1;

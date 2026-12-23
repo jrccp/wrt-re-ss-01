@@ -32,7 +32,7 @@ jobs:
           printf '%s  %s\n' b07f9d0d054bfcac697b98efccc7ea01ba0f53ede5050e11612e7aba4b4dfeb7 "$image" | sha256sum -c
           tar -xOf "$image" sysupgrade-jdcloud_re-ss-01/root > old-rootfs.squashfs
           test "$(stat -c %s old-rootfs.squashfs)" = 93061120
-          unsquashfs -no-xattrs -d retention-p0/observed old-rootfs.squashfs etc/uci-defaults etc/init.d/boot etc/init.d/custom_task etc/sysupgrade.conf lib/preinit/80_mount_root lib/upgrade/tar.sh sbin/sysupgrade
+          unsquashfs -no-xattrs -d retention-p0/observed old-rootfs.squashfs etc/uci-defaults etc/init.d/boot etc/init.d/custom_task etc/init.d/p910nd etc/init.d/wsdd2 etc/sysupgrade.conf lib/preinit/80_mount_root lib/upgrade/tar.sh sbin/sysupgrade
           unsquashfs -no-xattrs -d target-user old-rootfs.squashfs bin/busybox sbin/uci lib/ld-musl-aarch64.so.1 lib/libc.so lib/libgcc_s.so.1 lib/libuci.so.20250120 lib/libubox.so.20261127
           printf '%s  %s\n' 5a844a60dd3ec5a885298926a264e0df97485a8223ee3f6ec0f41b2abcb54031 target-user/bin/busybox be0017539dfa739aa6ac187f65af9a13ae1af5996076db8de60b5a33d9742401 target-user/sbin/uci | sha256sum -c
           qemu-aarch64 -L target-user target-user/bin/busybox sh -c 'echo isolated-target-ash'
@@ -43,13 +43,17 @@ jobs:
           mkdir -p retention-p0/staged logs
           cp -a retention-p0/observed/. retention-p0/staged/
           python3 retention-p0/apply_retention.py retention-p0/staged | tee logs/patch-stage.txt
-          for f in etc/init.d/boot lib/preinit/80_mount_root sbin/sysupgrade etc/init.d/custom_task etc/uci-defaults/992_set-wifi-uci.sh etc/uci-defaults/994_disable_plugin_services.sh usr/libexec/jrccp-retention.sh; do
+          python3 retention-p0/apply_guarded_resume.py retention-p0/staged | tee logs/guarded-resume-stage.txt
+          test "$(readlink retention-p0/staged/etc/rc.d/S99jrccp-retention-resume)" = ../init.d/jrccp-retention-resume
+          for f in etc/init.d/boot lib/preinit/80_mount_root sbin/sysupgrade etc/init.d/custom_task etc/uci-defaults/992_set-wifi-uci.sh etc/uci-defaults/994_disable_plugin_services.sh usr/libexec/jrccp-retention.sh etc/init.d/p910nd etc/init.d/wsdd2 etc/init.d/jrccp-retention-resume usr/libexec/jrccp-retention-resume.sh usr/libexec/jrccp-p910nd-guard usr/libexec/jrccp-wsdd-guard; do
             qemu-aarch64 -L target-user target-user/bin/busybox sh -n "retention-p0/staged/$f"
           done
           python3 retention-p0/test_retention.py | tee logs/shell-policy.txt
           python3 retention-p0/test_archive_audit.py | tee logs/archive-audit.txt
+          python3 retention-p0/test_resume.py | tee logs/guarded-resume-test.txt
+          python3 retention-p0/test_guard_rules.py "$(command -v qemu-aarch64)" target-user | tee logs/guard-rule-target.txt
           python3 retention-p0/test_real_uci.py "$(command -v qemu-aarch64)" target-user retention-p0/staged | tee logs/target-uci.txt
-          sha256sum retention-p0/{jrccp-retention.sh,apply_retention.py,test_retention.py,test_archive_audit.py,test_real_uci.py,legacy-backup-add-intent.sh} | tee logs/SHA256SUMS
+          sha256sum retention-p0/{jrccp-retention.sh,apply_retention.py,test_retention.py,test_archive_audit.py,test_real_uci.py,legacy-backup-add-intent.sh,jrccp-retention-resume.sh,jrccp-p910nd-guard,jrccp-wsdd-guard,retention-resume.init,apply_guarded_resume.py,test_resume.py,test_guard_rules.py} | tee logs/SHA256SUMS
           echo 'ISOLATED PREFLIGHT ONLY; no firmware, no production restore/flash, protected services remain pending' | tee logs/BOUNDARY.txt
       - name: Preserve preflight text evidence only
         if: always()

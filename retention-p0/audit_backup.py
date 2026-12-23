@@ -6,7 +6,7 @@ Require complete known profile data and no managed executable/overlay paths.
 from pathlib import PurePosixPath
 from argparse import ArgumentParser
 import argparse,tarfile,re,sys
-DENY=('bin','sbin','lib','usr/bin','usr/sbin','usr/lib','usr/libexec','www','etc/init.d','etc/rc.d','etc/board.d','etc/hotplug.d','etc/rc.button','etc/uci-defaults','etc/jrccp-retention/quarantine','tmp','run','var/run','proc','sys','dev','overlay','rom')
+DENY=('bin','sbin','lib','usr/bin','usr/sbin','usr/lib','usr/libexec','www','etc/init.d','etc/rc.d','etc/board.d','etc/hotplug.d','etc/rc.button','etc/uci-defaults','etc/jrccp-retention/quarantine','etc/jrccp-retention/boot-state.v1','etc/jrccp-retention/last-service-plan.v1','etc/jrccp-retention/service-plan-applied.v1','etc/jrccp-retention/service-resume-attempted.v1','etc/jrccp-retention/last-service-resume.v1','etc/jrccp-retention/p910nd-managed.v1','etc/jrccp-retention/wsdd2-managed.v1','tmp','run','var/run','proc','sys','dev','overlay','rom')
 SPECIAL={'etc/uci-defaults/10_disable_services','etc/jrccp-retention/service-intent.v1'}
 REQUIRED={'etc/config/network','etc/config/wireless','etc/config/firewall','etc/config/dhcp','etc/config/system','etc/config/dropbear','etc/config/dawn','etc/config/fstab'}
 def strict_name(raw):

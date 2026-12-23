@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+# Local pin must be deliberately approved for this device. No rule is generated.
+cfg=/etc/config/p910nd
+acl=/etc/nftables.d/94-jrccp-p910nd-guard.nft
+config_hash="$(uci -q get jrccp_p910nd_guard.policy.config_sha256)"
+acl_hash="$(uci -q get jrccp_p910nd_guard.policy.acl_sha256)"
+live_hash="$(uci -q get jrccp_p910nd_guard.policy.live_acl_sha256)"
+for x in "$config_hash" "$acl_hash" "$live_hash"; do
+    test "${#x}" = 64; case "$x" in *[!a-f0-9]*) exit 1;; esac
+done
+[ -f "$cfg" ] && [ ! -L "$cfg" ] && [ -f "$acl" ] && [ ! -L "$acl" ]
+test "$(sha256sum "$cfg" | cut -d ' ' -f1)" = "$config_hash"
+test "$(sha256sum "$acl" | cut -d ' ' -f1)" = "$acl_hash"
+sections="$(uci -q show p910nd | sed -n 's/^p910nd\.\([^.=]*\)=p910nd$/\1/p')"
+count=0
+for sec in $sections; do
+    e="$(uci -q get "p910nd.$sec.enabled" || :)"
+    case "$e" in ''|0|false|off|no) continue;; 1) ;; *) exit 1;; esac
+    count=$((count+1))
+    [ "$count" = 1 ] || exit 1
+    dev="$(uci -q get "p910nd.$sec.device")"
+    bind="$(uci -q get "p910nd.$sec.bind")"
+    slot="$(uci -q get "p910nd.$sec.port")"
+    rootrun="$(uci -q get "p910nd.$sec.runas_root" || :)"
+    mdns="$(uci -q get "p910nd.$sec.mdns" || :)"
+    case "$rootrun$mdns" in ''|0|00) ;; *) exit 1;; esac
+    case "$slot" in 0|1|2) ;; *) exit 1;; esac
+    case "$dev" in /dev/usb/lp[0-9]*) ;; *) exit 1;; esac
+    idx="${dev#/dev/usb/lp}"; case "$idx" in ''|*[!0-9]*) exit 1;; esac
+    test "$(readlink -f "$dev")" = "$dev" && test -c "$dev"
+    case "$bind" in ''|0.0.0.0|127.*|*[!0-9.]*) exit 1;; esac
+    ip -o -4 addr show | awk -v want="$bind" '{split($4,a,"/");if(a[1]==want) n++} END{exit n!=1}'
+done
+test "$count" = 1
+port=$((9100+slot))
+live="$(nft -s list chain inet fw4 jrccp_p910nd_guard)"
+test "$(printf '%s\n' "$live" | sha256sum | cut -d ' ' -f1)" = "$live_hash"
+# Require a real interface + positive source prefix + concrete destination/port return,
+# followed by a drop for that port. No arbitrary new rules or wildcard permit.
+printf '%s\n' "$live" | awk -v bind="$bind" -v port="$port" '
+ function srcok(src,a,b,n,m,j,k) {
+   n=split(src,a,"/"); if(n<1||n>2)return 0;
+   if(n==2&&(a[2]!~/^[0-9]+$/||a[2]+0<1||a[2]+0>32))return 0;
+   m=split(a[1],b,"[.]"); if(m!=4)return 0;
+   for(j=1;j<=4;j++)if(b[j]!~/^[0-9]+$/||b[j]+0>255)return 0;
+   k=(n==2?a[2]+0:32)
+   return (b[1]==10&&k>=8)||(b[1]==172&&b[2]>=16&&b[2]<=31&&k>=12)||(b[1]==192&&b[2]==168&&k>=16)||(b[1]==100&&b[2]>=64&&b[2]<=127&&k>=10);
+ }
+ {gsub(/^[ \t]+|[ \t]+$/,"")}
+ /^table inet fw4 *\{/ || /^chain jrccp_p910nd_guard *\{/ || /^\}$/ || /^$/ {next}
+ /^type filter hook input priority (-10|filter - 10); policy accept;$/ {if (++head!=1||allow||drop)bad=1;next}
+ $1=="iifname"&&$2~/^"[A-Za-z0-9_.:-]+"$/&&$3=="ip"&&$4=="saddr"&&srcok($5)&&$6=="ip"&&$7=="daddr"&&$8==bind&&$9=="tcp"&&$10=="dport"&&$11==port&&$12=="return"&&NF==12 {if(!head||drop)bad=1;allow++;next}
+ $1=="tcp"&&$2=="dport"&&$3==port&&$4=="drop"&&NF==4 {if(!head||!allow||drop)bad=1;drop=1;next}
+ {bad=1}
+ END{exit !(head==1&&allow>=1&&drop==1&&!bad)}
+'
