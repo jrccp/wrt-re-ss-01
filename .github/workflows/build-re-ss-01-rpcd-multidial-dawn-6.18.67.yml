@@ -1,22 +1,22 @@
 # R3 native upstream candidate, no bespoke retention or old-device migration.
-name: RE-SS-01 6.18.67 AP native candidate + USBIP v5 r2 + DAWN r5 (NOT FINAL)
+name: RE-SS-01 6.18.67 AP native candidate + USBIP v5 r2 + DAWN r6 integrated native
 on:
   push:
-    branches: [build/231-next-p0-r2-20261223]
+    branches: [build/231-native-dawn-r6-20261224]
     paths: ['.github/workflows/build-re-ss-01-rpcd-multidial-dawn-6.18.67.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: re-ss-01-imm-6-18-67-ap-native-btf-lzma
+  group: re-ss-01-native-dawn-r6-20261224
   cancel-in-progress: true
 jobs:
   independent-component-gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
-      - name: Require exact independently signed DAWN r5 package build success
+      - name: Require exact independently signed DAWN r6 package build success
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,9 +38,9 @@ jobs:
             sleep 30
           done
           test "$usbok" = 1
-          expected=6c8b9d064ab958230fbddb413b69105d67583c23
+          expected=faa159cc196de12e132393695453894283d864c2
           for ((i=0;i<90;i++)); do
-            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51210345077" --jq '[.head_sha,.status,(.conclusion // "pending")] | @tsv')"
+            data="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51503182711" --jq '[.head_sha,.status,(.conclusion // "pending")] | @tsv')"
             IFS=$'\t' read -r head status result <<< "$data"
             test "$head" = "$expected"
             if [ "$status" = completed ]; then
@@ -86,9 +86,9 @@ jobs:
           path: dawn-r4-source
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
-          ref: 6c8b9d064ab958230fbddb413b69105d67583c23
+          ref: faa159cc196de12e132393695453894283d864c2
           persist-credentials: false
-          path: dawn-r5-source
+          path: dawn-r6-source
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           ref: 6fafac33270e2ba27377d0dc2962b52950d45e7b
@@ -292,12 +292,24 @@ jobs:
           test "$(git -C feeds/packages rev-parse HEAD)" = 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
           python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-ubus-discovery.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
           python3 "$GITHUB_WORKSPACE/dawn-r4-source/scripts/dawn-physical-owner.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
-          test "$(git -C "$GITHUB_WORKSPACE/dawn-r5-source" rev-parse HEAD)" = 6c8b9d064ab958230fbddb413b69105d67583c23
-          python3 "$GITHUB_WORKSPACE/dawn-r5-source/scripts/dawn-qualified-pair.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
-          grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
-          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=5/' feeds/packages/net/dawn/Makefile
+          test "$(git -C "$GITHUB_WORKSPACE/dawn-r6-source" rev-parse HEAD)" = faa159cc196de12e132393695453894283d864c2
+          python3 "$GITHUB_WORKSPACE/dawn-r6-source/scripts/dawn-qualified-pair.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          python3 "$GITHUB_WORKSPACE/dawn-r6-source/scripts/dawn-hybrid-rssi.py" feeds/packages | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          # Real host-link preflight, pinned full DAWN source and exact dependency headers.
+          for entry in 'DAWN https://github.com/berlin-open-wireless-lab/DAWN.git d5bdd2efee15cb427236806b79453343a2ac6e1a' 'libubox https://github.com/openwrt/libubox.git 184418767364cacbab01525b533a8717d5e117e1' 'ubus https://github.com/openwrt/ubus.git faa929a7e720815e972768ce1bb04c4e572a1332'; do
+            read -r name repo commit <<< "$entry"
+            dst="$RUNNER_TEMP/dawn-link-$name"
+            git init -q "$dst"
+            git -C "$dst" fetch --depth=1 "$repo" "$commit"
+            git -C "$dst" checkout --detach FETCH_HEAD
+            test "$(git -C "$dst" rev-parse HEAD)" = "$commit"
+          done
+          python3 "$GITHUB_WORKSPACE/dawn-r6-source/scripts/dawn-hybrid-linkfix.py" feeds/packages --source-dir "$RUNNER_TEMP/dawn-link-DAWN" --libubox "$RUNNER_TEMP/dawn-link-libubox" --ubus "$RUNNER_TEMP/dawn-link-ubus" | tee -a "$RUNNER_TEMP/DAWN-PREFLIGHT.txt"
+          sed -i "s/option kicking_threshold '8'/option kicking_threshold '0'/" feeds/packages/net/dawn/files/dawn.config
           sed -i "s/option kicking '1'/option kicking '0'/" feeds/packages/net/dawn/files/dawn.config
           grep -F "option kicking '0'" feeds/packages/net/dawn/files/dawn.config
+          grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=6/' feeds/packages/net/dawn/Makefile
           cp feeds/packages/net/dawn/files/dawn.config "$RUNNER_TEMP/DAWN-FACTORY.txt"
           # Distinct discovery name only on fresh factory generation, not retained settings.
           python3 - <<'AP_HOST'
@@ -961,6 +973,24 @@ jobs:
             fi
           done
           test -s "$RUNNER_TEMP/ATH-REGULATORY.txt"
+      - name: Execute actual target test_storage under AArch64 userspace emulation
+        working-directory: upstream/action_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(find build_dir/target-* -type f -path '*/src/test_storage')
+          test "${#tests[@]}" -eq 1
+          readelf -h "${tests[0]}" | grep -F AArch64
+          readelf -sW "${tests[0]}" | awk '$4=="FUNC" && $5=="GLOBAL" && $7!="UND" && $8=="get_rssi_iwinfo_bssid"{n++} END{exit n!=1}'
+          mapfile -t toolchains < <(find staging_dir -maxdepth 1 -type d -name 'toolchain-aarch64_cortex-a53_gcc-*_musl')
+          test "${#toolchains[@]}" -eq 1
+          libc="${toolchains[0]}/lib/libc.so"
+          test -f "$libc"
+          readelf -h "$libc" | grep -F AArch64
+          qemu-aarch64 "$libc" --library-path "${toolchains[0]}/lib" "${tests[0]}" test_hybrid_association_mock test_null_guards | tee "$RUNNER_TEMP/dawn-target-test-storage.log"
+          for marker in 'PASS: mock only answers explicit station AND exact BSSID' 'PASS: actual update_iw_info sets source=3 only on matching BSSID' 'PASS: actual update_iw_info invalidates evidence after association disappears' 'PASS: update_iw_info returned safely for non-existent BSSID'; do
+            grep -Fx "$marker" "$RUNNER_TEMP/dawn-target-test-storage.log"
+          done
       - name: Audit sysupgrade, default state, package signatures and ABI
         working-directory: upstream/action_build
         shell: bash
@@ -1109,6 +1139,11 @@ jobs:
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'jrccp_roam_status'
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx '/etc/jrccp/dawn-roam-pairs'
           strings "$RUNNER_TEMP/dawn-image" | grep -Fx 'policy_valid'
+          for marker in '/etc/jrccp/dawn-roam-thresholds' 'minimum_delta_db' 'thresholds_valid'; do strings "$RUNNER_TEMP/dawn-image" | grep -Fx "$marker"; done
+          if grep -Fx 'squashfs-root/etc/jrccp/dawn-roam-thresholds' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
+          grep -F "option kicking_threshold '0'" "$fw/DAWN-FACTORY.txt"
+          for opt in eval_probe_req eval_auth_req eval_assoc_req; do grep -F "option $opt '0'" "$fw/DAWN-FACTORY.txt"; done
+          cp "$RUNNER_TEMP/dawn-target-test-storage.log" "$fw/DAWN-TARGET-TEST.txt"
           if grep -Fx 'squashfs-root/etc/jrccp/dawn-roam-pairs' "$RUNNER_TEMP/re-ss-01-root-files.txt"; then exit 1; fi
           unsquashfs -cat "$rootfs" sbin/sysupgrade > "$RUNNER_TEMP/image-sysupgrade"
           cmp "$RUNNER_TEMP/image-sysupgrade" "$RUNNER_TEMP/native-sysupgrade"
@@ -1332,7 +1367,7 @@ jobs:
           assert packages['dnsmasq-full']=='2.93-r28', 'DNS security package mismatch'
           assert packages['procd']=='2026.12.14~e9c33ebe-r1', 'procd security package mismatch'
           assert packages['ca-bundle']=='20261130-r1', 'CA bundle mismatch'
-          assert packages['dawn'].endswith('-r5'), 'Wrong DAWN r5 package'
+          assert packages['dawn']=='2026.11.28~d5bdd2ef-r6', 'Wrong DAWN r6 package'
           CHECK_PACKAGES
           grep -Fx 'ttyd 1.7.7-r2' "$fw/IMAGE-PACKAGES.txt"
           grep -E '^wpad-mesh-openssl ' "$fw/IMAGE-PACKAGES.txt"
@@ -1366,6 +1401,21 @@ jobs:
             fi
             printf '%s\t%s\tPASS\n' "$p" "$v" >> "$fw/APK-INSTALLED-AUDIT.tsv"
           done < "$fw/IMAGE-PACKAGES.txt"
+          # Extract the signed same-build R6 APK and check its actual payload equals the image.
+          dawn_pkg="$(find "$out/same-build-apk" -type f -name 'dawn-2026.11.28~d5bdd2ef-r6.apk')"
+          test -f "$dawn_pkg"
+          mkdir -p "$RUNNER_TEMP/dawn-apk-payload"
+          (cd "$RUNNER_TEMP/dawn-apk-payload"; "$apk" --keys-dir "$dbroot/etc/apk/keys" --no-network extract "$dawn_pkg")
+          cmp "$RUNNER_TEMP/dawn-image" "$RUNNER_TEMP/dawn-apk-payload/usr/sbin/dawn"
+          cmp "$fw/DAWN-FACTORY.txt" "$RUNNER_TEMP/dawn-apk-payload/etc/config/dawn"
+          readelf -h "$RUNNER_TEMP/dawn-image" | grep -F AArch64
+          readelf -d "$RUNNER_TEMP/dawn-image" > "$fw/DAWN-ELF-NEEDED.txt"
+          sha256sum "$RUNNER_TEMP/dawn-image" "$dawn_pkg" > "$fw/DAWN-PAYLOAD-SHA256.txt"
+          # Only the DAWN version may change from the verified R3 package manifest.
+          sed 's/^dawn 2026.11.28~d5bdd2ef-r5$/dawn 2026.11.28~d5bdd2ef-r6/' "$GITHUB_WORKSPACE/baseline-r3-image-packages.txt" | LC_ALL=C sort > "$RUNNER_TEMP/expected-r6-packages.txt"
+          LC_ALL=C sort "$fw/IMAGE-PACKAGES.txt" > "$RUNNER_TEMP/actual-r6-packages.txt"
+          diff -u "$RUNNER_TEMP/expected-r6-packages.txt" "$RUNNER_TEMP/actual-r6-packages.txt" > "$fw/R3-PACKAGE-COMPARISON.txt" || { cat "$fw/R3-PACKAGE-COMPARISON.txt"; exit 1; }
+          printf 'PASS: exact R3 manifest except DAWN r5->r6\n' > "$fw/R3-PACKAGE-COMPARISON.txt"
           # The existing APK database represents the successful image dependency resolution.
           # Re-run selection of the complete exact installed package set in read-only simulation.
           dep_root="$RUNNER_TEMP/dependency-check-root"
@@ -1430,5 +1480,6 @@ jobs:
           path: |
             ${{ runner.temp }}/NATIVE-SYSUPGRADE.txt
             ${{ runner.temp }}/DAWN-PREFLIGHT.txt
+            ${{ runner.temp }}/dawn-target-test-storage.log
           if-no-files-found: ignore
           retention-days: 7
