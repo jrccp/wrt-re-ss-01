@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang llvm flex bison g++ gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync swig unzip zlib1g-dev xsltproc file wget quilt zstd ccache
+          sudo apt-get install -y build-essential clang llvm flex bison g++ gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync swig unzip zlib1g-dev xsltproc file wget quilt zstd ccache qemu-user
       - name: Fixed source, strict and discovery preflight
         shell: bash
         run: |
@@ -52,6 +52,16 @@ jobs:
           python3 ../r4-source/scripts/dawn-physical-owner.py feeds/packages | tee "$RUNNER_TEMP/dawn-owner.log"
           python3 ../scripts/dawn-qualified-pair.py feeds/packages | tee "$RUNNER_TEMP/dawn-qualified-pair.log"
           python3 ../scripts/dawn-hybrid-rssi.py feeds/packages | tee "$RUNNER_TEMP/dawn-hybrid.log"
+          # Real host-link preflight, pinned full DAWN source and exact dependency headers.
+          for entry in 'DAWN https://github.com/berlin-open-wireless-lab/DAWN.git d5bdd2efee15cb427236806b79453343a2ac6e1a' 'libubox https://github.com/openwrt/libubox.git 184418767364cacbab01525b533a8717d5e117e1' 'ubus https://github.com/openwrt/ubus.git faa929a7e720815e972768ce1bb04c4e572a1332'; do
+            read -r name repo commit <<< "$entry"
+            dst="$RUNNER_TEMP/dawn-link-$name"
+            git init -q "$dst"
+            git -C "$dst" fetch --depth=1 "$repo" "$commit"
+            git -C "$dst" checkout --detach FETCH_HEAD
+            test "$(git -C "$dst" rev-parse HEAD)" = "$commit"
+          done
+          python3 ../scripts/dawn-hybrid-linkfix.py feeds/packages --source-dir "$RUNNER_TEMP/dawn-link-DAWN" --libubox "$RUNNER_TEMP/dawn-link-libubox" --ubus "$RUNNER_TEMP/dawn-link-ubus" | tee "$RUNNER_TEMP/dawn-hybrid-link.log"
           sed -i "s/option kicking_threshold '8'/option kicking_threshold '0'/" feeds/packages/net/dawn/files/dawn.config
           sed -i "s/option kicking '1'/option kicking '0'/" feeds/packages/net/dawn/files/dawn.config
           grep -F "option kicking '0'" feeds/packages/net/dawn/files/dawn.config
@@ -79,6 +89,24 @@ jobs:
           if ! make -j"$(nproc)" package/compile 2>&1 | tee "$RUNNER_TEMP/dawn-package.log"; then
             make -j1 V=s package/compile 2>&1 | tee "$RUNNER_TEMP/dawn-package-retry.log"
           fi
+      - name: Execute actual target test_storage under AArch64 userspace emulation
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(find build_dir/target-* -type f -path '*/src/test_storage')
+          test "${#tests[@]}" -eq 1
+          readelf -h "${tests[0]}" | grep -F AArch64
+          readelf -sW "${tests[0]}" | awk '$4=="FUNC" && $5=="GLOBAL" && $7!="UND" && $8=="get_rssi_iwinfo_bssid"{n++} END{exit n!=1}'
+          mapfile -t toolchains < <(find staging_dir -maxdepth 1 -type d -name 'toolchain-aarch64_cortex-a53_gcc-*_musl')
+          test "${#toolchains[@]}" -eq 1
+          libc="${toolchains[0]}/lib/libc.so"
+          test -f "$libc"
+          readelf -h "$libc" | grep -F AArch64
+          qemu-aarch64 "$libc" --library-path "${toolchains[0]}/lib" "${tests[0]}" test_hybrid_association_mock test_null_guards | tee "$RUNNER_TEMP/dawn-target-test-storage.log"
+          for marker in 'PASS: mock only answers explicit station AND exact BSSID' 'PASS: actual update_iw_info sets source=3 only on matching BSSID' 'PASS: actual update_iw_info invalidates evidence after association disappears' 'PASS: update_iw_info returned safely for non-existent BSSID'; do
+            grep -Fx "$marker" "$RUNNER_TEMP/dawn-target-test-storage.log"
+          done
       - name: Verify signed DAWN APK candidate
         working-directory: source
         shell: bash
@@ -115,7 +143,7 @@ jobs:
           cp feeds/packages/net/dawn/files/dawn.config "$out/DAWN-FACTORY.txt"
           grep -F "option kicking '0'" "$out/DAWN-FACTORY.txt"
           grep -F "option kicking_threshold '0'" "$out/DAWN-FACTORY.txt"
-          cp "$RUNNER_TEMP/dawn-qualified-pair.log" "$RUNNER_TEMP/dawn-hybrid.log" "$out/"
+          cp "$RUNNER_TEMP/dawn-qualified-pair.log" "$RUNNER_TEMP/dawn-hybrid.log" "$RUNNER_TEMP/dawn-hybrid-link.log" "$RUNNER_TEMP/dawn-target-test-storage.log" "$out/"
           cp "$RUNNER_TEMP/dawn-strict.log" "$RUNNER_TEMP/dawn-discovery.log" "$RUNNER_TEMP/dawn-owner.log" "$out/"
           cp feeds/packages/net/dawn/patches/*jrccp*.patch "$out/"
           printf '%s\n' 'Candidate only; new independent package signing public key. Hybrid policy: default own<=-70 target>=-67 delta>=8; effective raw-RSSI values in jrccp_roam_status, not legacy score UCI field. No automatic installation. Compare dependency ABI against actual 231/232 before authorization.' > "$out/README.txt"
