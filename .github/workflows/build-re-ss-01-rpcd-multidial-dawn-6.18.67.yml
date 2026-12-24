@@ -365,6 +365,17 @@ jobs:
             echo "REMOVE_UNVERIFIED_PRECONDITION_EXIT_$lucky_rc" > "$RUNNER_TEMP/lucky-selection"
           fi
           cat "$RUNNER_TEMP/lucky-selection"
+          # Freeze the only observed rolling-feed drift to the verified R3 dataset.
+          geodata_mk=feeds/custom_feed/v2ray-geodata/Makefile
+          test -f "$geodata_mk"
+          curl --fail --silent --show-error --location --retry 3 'https://raw.githubusercontent.com/kenzok8/small-package/0a739c941a90549bbfd0dc295a49b89437796ff2/v2ray-geodata/Makefile' -o "$RUNNER_TEMP/geodata-r3.Makefile"
+          printf '%s  %s\n' b98bd41f5cd06539270c2b84548ec973a7cc95b150a07a30ae35a28c95848e4f "$RUNNER_TEMP/geodata-r3.Makefile" | sha256sum -c
+          test "$(git hash-object "$RUNNER_TEMP/geodata-r3.Makefile")" = 2b553d2ddd54651bd0784378c39f83a31eb5be28
+          grep -Fx 'GEOSITE_VER:=20261221094014' "$RUNNER_TEMP/geodata-r3.Makefile"
+          grep -Fx 'GEOIP_VER:=202612050636' "$RUNNER_TEMP/geodata-r3.Makefile"
+          grep -Fx '  HASH:=618b981e18d85caeeadc52c2d85b1bfc52af34698859807c122baa38719db520' "$RUNNER_TEMP/geodata-r3.Makefile"
+          cp "$RUNNER_TEMP/geodata-r3.Makefile" "$geodata_mk"
+          cmp "$RUNNER_TEMP/geodata-r3.Makefile" "$geodata_mk"
           while read -r kind feed uri; do
             test "$(git -C "feeds/$feed" rev-parse HEAD)" = "${uri##*^}"
           done < "$AP_FEEDS_LOCK"
@@ -1411,6 +1422,9 @@ jobs:
           readelf -h "$RUNNER_TEMP/dawn-image" | grep -F AArch64
           readelf -d "$RUNNER_TEMP/dawn-image" > "$fw/DAWN-ELF-NEEDED.txt"
           sha256sum "$RUNNER_TEMP/dawn-image" "$dawn_pkg" > "$fw/DAWN-PAYLOAD-SHA256.txt"
+          # Verify the actual immutable R3 data inside the image, not merely its package label.
+          unsquashfs -cat "$rootfs" usr/share/v2ray/geosite.dat > "$RUNNER_TEMP/geosite-image.dat"
+          printf '%s  %s\n' 618b981e18d85caeeadc52c2d85b1bfc52af34698859807c122baa38719db520 "$RUNNER_TEMP/geosite-image.dat" | sha256sum -c | tee "$fw/GEOSITE-R3-PAYLOAD.txt"
           # Only the DAWN version may change from the verified R3 package manifest.
           sed 's/^dawn 2026.11.28~d5bdd2ef-r5$/dawn 2026.11.28~d5bdd2ef-r6/' "$GITHUB_WORKSPACE/baseline-r3-image-packages.txt" | LC_ALL=C sort > "$RUNNER_TEMP/expected-r6-packages.txt"
           LC_ALL=C sort "$fw/IMAGE-PACKAGES.txt" > "$RUNNER_TEMP/actual-r6-packages.txt"
