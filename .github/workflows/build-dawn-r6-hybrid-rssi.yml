@@ -1,0 +1,134 @@
+name: DAWN R6 hybrid RSSI bilateral-pair APK candidate
+on:
+  push:
+    branches: [build/dawn-r6-hybrid-rssi]
+    paths: ['.github/workflows/build-dawn-r6-hybrid-rssi.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dawn-r6-hybrid-rssi-apk-candidate
+  cancel-in-progress: true
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: jrccp/wrt-re-ss-01
+          ref: c41d3d1c9a816d9a0a9096ae828c7a8f8a9726c5
+          path: strict-source
+          persist-credentials: false
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: jrccp/wrt-re-ss-01
+          ref: 68a9dc41c6c0fbe07103f68ad2d9dbe6ee0b3507
+          path: r4-source
+          persist-credentials: false
+      - name: Install build environment
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang llvm flex bison g++ gawk gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync swig unzip zlib1g-dev xsltproc file wget quilt zstd ccache
+      - name: Fixed source, strict and discovery preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/immortalwrt/immortalwrt.git source
+          git -C source fetch --no-tags --depth=1 origin 4eb6bce362234263724705f2a3461b3cc3f3d4f9
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 4eb6bce362234263724705f2a3461b3cc3f3d4f9
+          cd source
+          printf '%s\n' 'src-git packages https://github.com/immortalwrt/packages.git^1b1c520da8b5249c6c902e42bf6685c21c5e4d55' > feeds.conf
+          ./scripts/feeds update -a
+          test "$(git -C feeds/packages rev-parse HEAD)" = 1b1c520da8b5249c6c902e42bf6685c21c5e4d55
+          ./scripts/feeds install -a -p packages
+          python3 ../strict-source/scripts/dawn-strict-candidate.py feeds/packages | tee "$RUNNER_TEMP/dawn-strict.log"
+          python3 ../r4-source/scripts/dawn-ubus-discovery.py feeds/packages | tee "$RUNNER_TEMP/dawn-discovery.log"
+          python3 ../r4-source/scripts/dawn-physical-owner.py feeds/packages | tee "$RUNNER_TEMP/dawn-owner.log"
+          python3 ../scripts/dawn-qualified-pair.py feeds/packages | tee "$RUNNER_TEMP/dawn-qualified-pair.log"
+          python3 ../scripts/dawn-hybrid-rssi.py feeds/packages | tee "$RUNNER_TEMP/dawn-hybrid.log"
+          sed -i "s/option kicking_threshold '8'/option kicking_threshold '0'/" feeds/packages/net/dawn/files/dawn.config
+          sed -i "s/option kicking '1'/option kicking '0'/" feeds/packages/net/dawn/files/dawn.config
+          grep -F "option kicking '0'" feeds/packages/net/dawn/files/dawn.config
+          grep -Fx 'PKG_RELEASE:=1' feeds/packages/net/dawn/Makefile
+          sed -i 's/^PKG_RELEASE:=1$/PKG_RELEASE:=6/' feeds/packages/net/dawn/Makefile
+          cat > .config <<'CONFIG'
+          CONFIG_TARGET_qualcommax=y
+          CONFIG_TARGET_qualcommax_ipq60xx=y
+          CONFIG_TARGET_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y
+          CONFIG_PACKAGE_dawn=y
+          CONFIG_SIGN_EACH_PACKAGE=y
+          CONFIG
+          make defconfig
+          grep -Fx CONFIG_PACKAGE_dawn=y .config
+          grep -Fx CONFIG_SIGN_EACH_PACKAGE=y .config
+          grep -Fx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
+      - name: Compile independent target packages, no sysupgrade
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" tools/install 2>&1 | tee "$RUNNER_TEMP/dawn-tools.log"
+          make -j"$(nproc)" toolchain/install 2>&1 | tee "$RUNNER_TEMP/dawn-toolchain.log"
+          make -j"$(nproc)" target/linux/compile 2>&1 | tee "$RUNNER_TEMP/dawn-kernel.log"
+          if ! make -j"$(nproc)" package/compile 2>&1 | tee "$RUNNER_TEMP/dawn-package.log"; then
+            make -j1 V=s package/compile 2>&1 | tee "$RUNNER_TEMP/dawn-package-retry.log"
+          fi
+      - name: Verify signed DAWN APK candidate
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mapfile -t apks < <(find bin/packages -type f -name 'dawn-2026.11.28~d5bdd2ef-r6.apk')
+          test "${#apks[@]}" -eq 1
+          out="$GITHUB_WORKSPACE/dawn-candidate"
+          mkdir -p "$out"
+          install -m 0644 "${apks[0]}" "$out/"
+          install -m 0644 public-key.pem "$out/dawn-build-public-key.pem"
+          apk="$PWD/staging_dir/host/bin/apk"
+          "$apk" --keys-dir "$out" --no-network verify "$out/"*.apk
+          "$apk" adbdump "$out/"*.apk > "$out/APK-METADATA.txt"
+          grep -F 'aarch64_cortex-a53' "$out/APK-METADATA.txt"
+          grep -F '2026.11.28~d5bdd2ef-r6' "$out/APK-METADATA.txt"
+          grep -F 'libubus' "$out/APK-METADATA.txt"
+          mapfile -t bins < <(find build_dir/target-* -type f -path '*/ipkg-aarch64_cortex-a53/dawn/usr/sbin/dawn')
+          test "${#bins[@]}" -eq 1
+          readelf -h "${bins[0]}" > "$out/ELF-HEADER.txt"
+          grep -F AArch64 "$out/ELF-HEADER.txt"
+          readelf -d "${bins[0]}" > "$out/ELF-NEEDED.txt"
+          strings "${bins[0]}" | grep -Fx 'hostapd.*'
+          strings "${bins[0]}" | grep -Fx 'jrccp_owner_id'
+          strings "${bins[0]}" | grep -Fx 'jrccp_roam_status'
+          strings "${bins[0]}" | grep -Fx 'jrccp_observed_at'
+          strings "${bins[0]}" | grep -Fx 'jrccp_probe_profile'
+          strings "${bins[0]}" | grep -Fx 'jrccp_roam_profile'
+          strings "${bins[0]}" | grep -Fx '/etc/jrccp/dawn-roam-pairs'
+          strings "${bins[0]}" | grep -Fx '/etc/jrccp/dawn-roam-thresholds'
+          strings "${bins[0]}" | grep -Fx 'minimum_delta_db'
+          strings "${bins[0]}" | grep -Fx 'thresholds_valid'
+          cp feeds/packages/net/dawn/files/dawn.config "$out/DAWN-FACTORY.txt"
+          grep -F "option kicking '0'" "$out/DAWN-FACTORY.txt"
+          grep -F "option kicking_threshold '0'" "$out/DAWN-FACTORY.txt"
+          cp "$RUNNER_TEMP/dawn-qualified-pair.log" "$RUNNER_TEMP/dawn-hybrid.log" "$out/"
+          cp "$RUNNER_TEMP/dawn-strict.log" "$RUNNER_TEMP/dawn-discovery.log" "$RUNNER_TEMP/dawn-owner.log" "$out/"
+          cp feeds/packages/net/dawn/patches/*jrccp*.patch "$out/"
+          printf '%s\n' 'Candidate only; new independent package signing public key. Hybrid policy: default own<=-70 target>=-67 delta>=8; effective raw-RSSI values in jrccp_roam_status, not legacy score UCI field. No automatic installation. Compare dependency ABI against actual 231/232 before authorization.' > "$out/README.txt"
+          printf 'ImmortalWrt 4eb6bce362234263724705f2a3461b3cc3f3d4f9\npackages 1b1c520da8b5249c6c902e42bf6685c21c5e4d55\nDAWN d5bdd2efee15cb427236806b79453343a2ac6e1a\nCommit %s\nRun %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > "$out/BUILD-INFO.txt"
+          (cd "$out"; sha256sum * > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dawn-r6-hybrid-rssi-signed-candidate
+          path: dawn-candidate/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: dawn-r6-hybrid-rssi-build-logs
+          path: ${{ runner.temp }}/dawn-*.log
+          if-no-files-found: ignore
