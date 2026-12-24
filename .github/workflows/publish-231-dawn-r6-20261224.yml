@@ -1,0 +1,60 @@
+name: Publish audited RE-SS-01 DAWN R6 candidate
+on:
+  push:
+    branches: ['release/231-dawn-r6-20261224']
+    paths: ['.github/workflows/publish-231-dawn-r6-20261224.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-231-dawn-r6-20261224
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: jrccp/wrt-re-ss-01
+    steps:
+      - name: Verify exact independently audited Actions bytes and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=re-ss-01-6.18.67-dawn-r6-20261224
+          commit=d44458c0436eb40198310306ef3f1c547241f328
+          test "$(gh api repos/$GH_REPO/actions/runs/51604921635 --jq '.conclusion')" = success
+          test "$(gh api repos/$GH_REPO/actions/runs/51604921635 --jq '.head_sha')" = "$commit"
+          mkdir -p audit release verified
+          for id in 17788525597 17788490259; do
+            test "$(gh api repos/$GH_REPO/actions/artifacts/$id --jq '.workflow_run.id')" = 51604921635
+            curl --fail --silent --show-error --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GH_REPO/actions/artifacts/$id/zip" -o "audit/$id.zip"
+          done
+          printf '%s  %s\n' 6c3a5519d1bd3893a66c54fe4e58e558a8558cc546e939a661914bc21bc73496 audit/17788525597.zip b781e07dafbc2e809d2a2572d9ae6cd61edaa1c5e4d8c682557597a6a0a06cb0 audit/17788490259.zip | sha256sum -c -
+          unzip -q audit/17788525597.zip -d audit/firmware
+          (cd audit/firmware && sha256sum -c SHA256SUMS)
+          bin=immortalwrt-snapshot-r0-4eb6bce3-qualcommax-ipq60xx-jdcloud_re-ss-01-squashfs-sysupgrade.bin
+          test "$(stat -c %s "audit/firmware/$bin")" = 98294033
+          printf '%s  %s\n' 4298b3122623c0f2d85171f28f058b21e6e7bc21d1edd239751bbc5a8778fb01 "audit/firmware/$bin" | sha256sum -c -
+          test "$(wc -l < audit/firmware/IMAGE-PACKAGES.txt)" = 492
+          grep -F 'dawn 2026.11.28~d5bdd2ef-r6' audit/firmware/IMAGE-PACKAGES.txt
+          grep -F 'jdcloud,re-ss-01' audit/firmware/SYSUPGRADE-METADATA.json
+          cp "audit/firmware/$bin" release/
+          cp audit/firmware/IMAGE-PACKAGES.txt audit/firmware/BUILD-INFO.txt release/
+          cp audit/17788490259.zip release/RE-SS-01-6.18.67-DAWN-R6-same-build-APK.zip
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          cat > notes.md <<'NOTES'
+          # RE-SS-01 eMMC / Linux 6.18.67 / DAWN R6
+          This is an offline-audited pre-release candidate for JDCloud RE-SS-01 (AX1800 Pro), not RE-CS-02 or another board. It is not a hardware-tested firmware release.
+          
+          * Native LZMA FIT: 5,156,332 / 6,291,456 bytes; native BTF.
+          * 492 built-in packages; all baseline names retained. DAWN R6 and geosite updated. Actual ARM64 test_storage passed. Factory kicking and probe/auth/association evaluation disabled.
+          * The same-build archive contains 517 independently signature-verified APKs and 177 kmods with matching kernel ABI. Do not mix rolling-snapshot kmods.
+          * USB/IP, multi-dial, SMB and the existing AP feature package set remain included.
+          * Verify SHA256SUMS.txt. Before upgrading, verify the exact supported board, make a device-specific backup, confirm recovery access and native upgrade compatibility. Do not force upgrade; do not transfer one device's private configuration to another. Functional checks on real hardware remain necessary.
+          
+          Build: https://github.com/jrccp/wrt-re-ss-01/actions/runs/51604921635
+          NOTES
+          gh release create "$tag" --target "$commit" --prerelease --title 'RE-SS-01 6.18.67 DAWN R6 (offline-audited candidate)' --notes-file notes.md release/*
+          gh release download "$tag" --dir verified
+          (cd verified && sha256sum -c SHA256SUMS.txt)
+          gh release view "$tag" --json url,isPrerelease,assets --jq '{url,isPrerelease,assets:[.assets[].name]}'
